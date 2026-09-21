@@ -12,7 +12,7 @@ jobs:
   build-apk:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -21,40 +21,34 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
 
-      - name: Build Android APK
+      - name: Configure Android SDK and Accept Licenses
+        run: |
+          echo "sdk.dir=/usr/local/lib/android/sdk" > android/local.properties
+          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
+
+      - name: Generate Wrapper and Build APK
         run: |
           cd android
-          gradle assembleDebug --stacktrace
+          gradle wrapper --gradle-version 8.7
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
 
-      - name: Copy APK to Downloads
+      - name: Prepare APK Download
         run: |
           mkdir -p public/downloads
           cp android/app/build/outputs/apk/debug/app-debug.apk public/downloads/omnichat-gateway.apk
-          ls -la public/downloads/omnichat-gateway.apk
+          ls -lh public/downloads/omnichat-gateway.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: omnichat-gateway-apk
           path: public/downloads/omnichat-gateway.apk
-
-      - name: Commit and Push APK to Repository
-        run: |
-          git config --global user.name "jahanbushra978"
-          git config --global user.email "jahanbushra978@gmail.com"
-          git add -f public/downloads/omnichat-gateway.apk
-          git commit -m "chore(build): include compiled android apk for direct vercel download [skip ci]" || echo "No changes to commit"
-          git push origin main
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
@@ -63,9 +57,19 @@ jobs:
           tag_name: latest-apk
           name: "Omnichat Android Gateway Companion APK"
           body: |
-            ### 📱 Omnichat Android Calling Gateway APK
-            Install this companion app on any physical Android phone to enable automated cellular SIM calls and 24/7 background AI turn gateway.
+            ### 📱 Omnichat Android Cellular Calling Gateway APK
+            Official companion APK for the Omnichat platform.
+            Direct download: Install on your physical Android phone to enable automated cellular SIM calls and 24/7 background AI voice bridge.
           files: public/downloads/omnichat-gateway.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Commit and Push APK to Repository
+        run: |
+          git config --global user.name "jahanbushra978"
+          git config --global user.email "jahanbushra978@gmail.com"
+          git add -f public/downloads/omnichat-gateway.apk
+          git commit -m "chore(build): update compiled android apk [skip ci]" || echo "No changes to commit"
+          git push origin main || echo "Git push skipped"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

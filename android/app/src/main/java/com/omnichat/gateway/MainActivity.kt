@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
                         data = Uri.parse("package:$packageName")
                     }
                     startActivity(intent)
-                } catch (_: Exception) {}
+                } catch (ignored: Exception) {}
             }
         }
     }

@@ -53,34 +53,41 @@ export async function GET() {
       আপনার ফোনে Omnichat চালানো এবং এআই কলিং পরীক্ষা করার সব বিকল্প নিচে রয়েছে:
     </p>
 
+    <div class="box" style="border-color: #059669; background: #064e3b15;">
+      <h2>📱 ১. সিম কলিং গেটওয়ে APK ডাউনলোড</h2>
+      <p style="font-size: 12px; margin-bottom: 10px; color: #a7f3d0;">
+        ফোনের সিম কার্ড দিয়ে স্বয়ংক্রিয় এআই কল করতে কম্প্যানিয়ন অ্যাপটি ডাউনলোড করুন:
+      </p>
+      <a href="https://github.com/jahanbushra978/chat-of-father/releases/download/latest-apk/omnichat-gateway.apk" class="btn btn-primary" style="background: #10b981; color: #000000;">
+        <span>📥</span> <span>সরাসরি APK ফাইল ডাউনলোড করুন</span>
+      </a>
+      <p style="font-size: 11px; color: #9ca3af; margin-top: 6px; margin-bottom: 0;">
+        (ডাউনলোড সম্পন্ন হলে নোটিফিকেশন বারে চাপ দিয়ে Install করুন)
+      </p>
+    </div>
+
     <div class="box">
-      <h2>🚀 ১. ফোনে ১-ক্লিকে অ্যাপ ইনস্টল (PWA)</h2>
+      <h2>🚀 ২. ফোনে ১-ক্লিকে অ্যাপ ইনস্টল (PWA)</h2>
       <p style="font-size: 12px; margin-bottom: 10px;">
-        Chrome ব্রাউজারের মাধ্যমে সরাসরি আসল অ্যাপের মতো আপনার ফোনের হোম স্ক্রিনে ইনস্টল করে নিন:
+        Chrome ব্রাউজারের মাধ্যমে সরাসরি আপনার ফোনের হোম স্ক্রিনে ইনস্টল করে নিন:
       </p>
       <ol class="guide-steps" style="margin-bottom: 12px;">
         <li>আপনার ব্রাউজারের উপরে ডানদিকের <strong>৩টি ডট (⋮)</strong> মেনুতে চাপুন।</li>
         <li><strong>"Install app"</strong> বা <strong>"Add to Home screen"</strong> সিলেক্ট করুন।</li>
-        <li>ফোনের হোম স্ক্রিন থেকে যেকোনো সময় অ্যাপের মতো ওপেন করুন।</li>
       </ol>
-      <a href="/dashboard" class="btn btn-primary">
+      <a href="/dashboard" class="btn btn-secondary">
         <span>🏠</span> <span>ড্যাশবোর্ডে গিয়ে অ্যাপ ইনস্টল করুন</span>
       </a>
     </div>
 
     <div class="box">
-      <h2>🎙️ ২. কোনো অ্যাপ ছাড়া লাইভ এআই কলিং</h2>
+      <h2>🎙️ ৩. কোনো অ্যাপ ছাড়া ব্রাউজারে লাইভ এআই কলিং</h2>
       <p style="font-size: 12px; margin-bottom: 10px;">
-        ফোনের ব্রাউজার দিয়েই সরাসরি মাইক্রোফোন দিয়ে এআই-এর সাথে কথা বলুন:
+        ফোনের ব্রাউজার দিয়ে সরাসরি মাইক্রোফোনে এআই-এর সাথে কথা বলুন:
       </p>
       <a href="/voice" class="btn btn-secondary">
         <span>🎙️</span> <span>ব্রাউজারে লাইভ ভয়েস কল চালু করুন</span>
       </a>
-    </div>
-
-    <div class="alert-note">
-      🔒 <strong>সিম কলিং APK ফাইল ডাউনলোড করতে:</strong><br>
-      আপনার GitHub রিপোজিটরিটি <strong>Private</strong> থাকায় ব্রাউজারে 404 আসে। GitHub এ গিয়ে রিপোজিটরিটি <strong>Public</strong> করলে সরাসরি ডাউনলোড লিংক কাজ করবে।
     </div>
 
     <a href="/dashboard" class="btn btn-secondary" style="margin-bottom: 0;">
