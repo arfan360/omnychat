@@ -4,6 +4,12 @@ import { knowledgeItems } from "@/db/schema.ai";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { eq, and, desc } from "drizzle-orm";
 import KnowledgeClient, { KnowledgeItemData } from "./KnowledgeClient";
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  title: "Knowledge Base | Omnichat",
+  description: "Manage your AI knowledge base — add products, prices, and store information for smart AI responses.",
+};
 
 export default async function KnowledgePage() {
   const session = await getSession();

@@ -58,6 +58,7 @@ export default function VoiceWidget() {
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [durationSeconds, setDurationSeconds] = useState(0);
+  const [typedInput, setTypedInput] = useState("");
 
   const callIdRef = useRef<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -244,6 +245,36 @@ export default function VoiceWidget() {
           </div>
         ))}
       </div>
+
+      {/* Test Speech or Text Input Option */}
+      {(state === "connected" || state === "user_speaking" || state === "ai_speaking") && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const val = typedInput.trim();
+            if (val) {
+              setTypedInput("");
+              handleTurn(val);
+            }
+          }}
+          className="flex items-center gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800"
+        >
+          <input
+            type="text"
+            value={typedInput}
+            onChange={(e) => setTypedInput(e.target.value)}
+            placeholder="মাইকে কথা বলুন অথবা এখানে টাইপ করে টেস্ট করুন..."
+            className="flex-1 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/30 text-neutral-900 dark:text-neutral-100"
+          />
+          <button
+            type="submit"
+            disabled={!typedInput.trim()}
+            className="rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold px-4 py-2 transition cursor-pointer shrink-0"
+          >
+            পাঠান
+          </button>
+        </form>
+      )}
     </div>
   );
 }

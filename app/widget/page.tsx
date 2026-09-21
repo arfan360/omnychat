@@ -75,9 +75,23 @@ export default function WidgetPage({
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         };
         setMessages((prev) => [...prev, aiMsg]);
+      } else {
+        const errorMsg: Message = {
+          id: String(Date.now() + 1),
+          sender: "ai",
+          text: data.error || "দুঃখিত, এই মুহূর্তে উত্তর দিতে সাময়িক সমস্যা হচ্ছে। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন।",
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        };
+        setMessages((prev) => [...prev, errorMsg]);
       }
     } catch {
-      // ignore
+      const netErrorMsg: Message = {
+        id: String(Date.now() + 1),
+        sender: "ai",
+        text: "ইন্টারনেট সংযোগে সমস্যা হয়েছে। অনুগ্রহ করে সংযোগ চেক করে আবার চেষ্টা করুন।",
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      setMessages((prev) => [...prev, netErrorMsg]);
     } finally {
       setSending(false);
     }

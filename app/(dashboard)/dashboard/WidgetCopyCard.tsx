@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 
 export function WidgetCopyCard({
   workspaceId,
@@ -10,8 +10,13 @@ export function WidgetCopyCard({
   workspaceName: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const [origin, setOrigin] = useState("https://your-domain.com");
 
-  const origin = typeof window !== "undefined" ? window.location.origin : "https://your-domain.com";
+  // Must run client-side only to avoid SSR/client hydration mismatch
+  useEffect(() => {
+    setOrigin(window.location.origin);
+  }, []);
+
   const embedCode = `<script src="${origin}/widget.js" data-workspace="${workspaceId}" async></script>`;
 
   const handleCopy = async () => {

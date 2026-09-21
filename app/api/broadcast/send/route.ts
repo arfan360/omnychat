@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { broadcastCampaigns } from "@/db/schema.broadcast";
 import { aiActivityLog } from "@/db/schema.channels";
 import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 const SendBroadcastSchema = z.object({
@@ -114,5 +115,3 @@ export async function POST(req: NextRequest) {
     failed,
   });
 }
-
-import { eq } from "drizzle-orm";

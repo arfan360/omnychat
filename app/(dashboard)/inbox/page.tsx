@@ -51,13 +51,13 @@ export default async function InboxPage() {
   }));
 
   return (
-    <div className="p-4 md:p-6 max-w-7xl mx-auto space-y-4">
-      <div className="flex items-center justify-between">
+    <div className="px-3 py-3 md:p-6 max-w-7xl mx-auto space-y-3">
+      <div className="flex items-center justify-between px-1">
         <div>
-          <h1 className="text-xl md:text-2xl font-bold text-neutral-900 dark:text-neutral-100">
+          <h1 className="text-lg md:text-2xl font-bold text-neutral-900 dark:text-neutral-100">
             Inbox (গ্রাহক চ্যাট ইনবক্স)
           </h1>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5 hidden sm:block">
             সেন্ট্রাল মেসেজিং হাব — সকল চ্যানেল (Facebook, WhatsApp, Web Chat) থেকে আসা লাইভ মেসেজ ও রিপ্লাই।
           </p>
         </div>

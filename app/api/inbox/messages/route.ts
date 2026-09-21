@@ -132,3 +132,47 @@ export async function POST(request: NextRequest) {
 
   return NextResponse.json({ ok: true, message: newMsg });
 }
+
+/**
+ * DELETE /api/inbox/messages?messageId=... or ?conversationId=...
+ * Deletes a single message or clears message history for a conversation.
+ * Strictly scoped to the authenticated workspace.
+ */
+export async function DELETE(request: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const workspaceId = context.activeWorkspace.id;
+
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin", "agent"]);
+
+  const { searchParams } = new URL(request.url);
+  const messageId = searchParams.get("messageId");
+  const conversationId = searchParams.get("conversationId");
+
+  if (!messageId && !conversationId) {
+    return NextResponse.json({ error: "Provide either messageId or conversationId" }, { status: 400 });
+  }
+
+  if (messageId) {
+    // Delete single message scoped to workspace
+    await db
+      .delete(messages)
+      .where(and(eq(messages.id, messageId), eq(messages.workspaceId, workspaceId)));
+
+    return NextResponse.json({ ok: true, message: "মেসেজ সফলভাবে মুছে ফেলা হয়েছে।" });
+  }
+
+  if (conversationId) {
+    // Clear all messages in the conversation scoped to workspace
+    await db
+      .delete(messages)
+      .where(and(eq(messages.conversationId, conversationId), eq(messages.workspaceId, workspaceId)));
+
+    return NextResponse.json({ ok: true, message: "কনভারসেশনের মেসেজ হিস্ট্রি সফলভাবে ক্লিয়ার করা হয়েছে।" });
+  }
+
+  return NextResponse.json({ error: "Bad request" }, { status: 400 });
+}

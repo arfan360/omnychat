@@ -1,6 +1,6 @@
 import { getSession } from "@/lib/auth/session";
 import { db } from "@/db";
-import { workspaceMembers } from "@/db/schema.core";
+import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { aiPhoneNumbers } from "@/db/schema.voice";
 import { aiAgents } from "@/db/schema.ai";
 import { eq } from "drizzle-orm";
@@ -22,12 +22,8 @@ async function connectPhoneNumber(formData: FormData) {
   const session = await getSession();
   if (!session) return;
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
-  if (!membership || !["owner", "admin"].includes(membership.role)) return;
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context || !["owner", "admin"].includes(context.activeWorkspace.role)) return;
 
   const phoneNumber = String(formData.get("phoneNumber") ?? "").trim();
   const accountSid = String(formData.get("accountSid") ?? "").trim();
@@ -42,7 +38,7 @@ async function connectPhoneNumber(formData: FormData) {
   const [row] = await db
     .insert(aiPhoneNumbers)
     .values({
-      workspaceId: membership.workspaceId,
+      workspaceId: context.activeWorkspace.id,
       agentId,
       phoneNumber,
       provider: "twilio",
@@ -85,18 +81,13 @@ export default async function PhoneNumbersPage() {
   const session = await getSession();
   if (!session) return null;
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return null;
 
-  const numbers = membership
-    ? await db.select().from(aiPhoneNumbers).where(eq(aiPhoneNumbers.workspaceId, membership.workspaceId))
-    : [];
-  const agents = membership
-    ? await db.select({ id: aiAgents.id, name: aiAgents.name }).from(aiAgents).where(eq(aiAgents.workspaceId, membership.workspaceId))
-    : [];
+  const workspaceId = context.activeWorkspace.id;
+
+  const numbers = await db.select().from(aiPhoneNumbers).where(eq(aiPhoneNumbers.workspaceId, workspaceId));
+  const agents = await db.select({ id: aiAgents.id, name: aiAgents.name }).from(aiAgents).where(eq(aiAgents.workspaceId, workspaceId));
 
   return (
     <div className="p-4 md:p-8 max-w-xl space-y-8">

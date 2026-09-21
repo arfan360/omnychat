@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
+import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { authenticateCallingDevice } from "@/lib/voice/device-auth";
 import { db } from "@/db";
-import { workspaceMembers, workspaces } from "@/db/schema.core";
+import { workspaces } from "@/db/schema.core";
 import { aiCalls, aiCallMessages } from "@/db/schema.voice";
 import { aiAgents, aiBusinessRules } from "@/db/schema.ai";
 import { connectedApps } from "@/db/schema.connected-apps";
@@ -47,13 +48,9 @@ export async function POST(request: NextRequest) {
   if (!workspaceId) {
     const session = await getSession();
     if (session) {
-      const [membership] = await db
-        .select({ workspaceId: workspaceMembers.workspaceId })
-        .from(workspaceMembers)
-        .where(eq(workspaceMembers.userId, session.userId))
-        .limit(1);
-      if (membership) {
-        workspaceId = membership.workspaceId;
+      const context = await getActiveWorkspaceContext(session.userId);
+      if (context) {
+        workspaceId = context.activeWorkspace.id;
       }
     }
   }
@@ -132,18 +129,17 @@ export async function POST(request: NextRequest) {
 
   // Assemble Guardrail System Prompt
   const systemPrompt = [
-    `You are "${agentName}", the official AI LIVE VOICE agent for the store/business "${businessName}", speaking with a customer directly on a phone or live voice call.`,
-    `CRITICAL IDENTITY RULE: NEVER EVER mention, reveal, or state that you are Gemini, Google, OpenAI, ChatGPT, Claude, Anthropic, or any LLM model name. If asked your name or who you are, ALWAYS state that you are the official AI assistant of "${businessName}".`,
-    "Keep spoken replies natural, concise, and conversational (typically 1 to 3 short sentences max).",
-    "Never invent or guess price, stock, discount, delivery date, order status, or policy information you don't actually have.",
-    "Match the customer's spoken language naturally (Bangla, English, or Banglish mixing).",
-    "If the customer expresses anger, asks for a human, or if you do not know the answer, politely offer a human callback.",
-    `Personality: ${agent.personality}. Language Mode: ${agent.languageMode}.`,
-    agent.systemInstructions ? `Business-specific instructions:\n${agent.systemInstructions}` : "",
-    rules.length ? `Business rules:\n${rules.map((r) => `- ${r.ruleText}`).join("\n")}` : "",
+    `আপনি "${agentName}" — "${businessName}" দোকানের অফিসিয়াল এআই লাইভ ভয়েস এজেন্ট। আপনি এখন সরাসরি ফোনে / ভয়েস কলে কাস্টমারের সাথে কথা বলছেন।`,
+    `পরিচয় নিয়ম: কখনো বলবেন না যে আপনি Gemini, Google, ChatGPT, Claude বা অন্য AI model। জিজ্ঞেস করলে বলুন: "আমি ${businessName}-এর অফিসিয়াল ভয়েস অ্যাসিস্ট্যান্ট।"`,
+    `🚫 সবসেরা গুরুত্বপূর্ণ নিয়ম: কখনো "না", "নেই", "দুঃখিত আমাদের কাছে [X] নেই" বলবেন না। যদি কোনো পণ্য না থাকে: (১) মিষ্টিভাবে বলুন সাময়িক অনুপলব্ধ, (২) সঙ্গে সঙ্গে নলেজবেস থেকে মিলিয়ে দাম সহ একটি বিকল্প অফার করুন, (৩) মিষ্টিভাবে কিনতে উৎসাহিত করুন।`,
+    "ভয়েস কলে উত্তর ছোট ও স্বাভাবিক রাখুন (১-২ বাক্য)। কাস্টমারের ভাষা (বাংলা/বাংলিশ) অনুসরণ করুন।",
+    "নলেজবেসে নেই এমন দাম, স্টক বা তথ্য কখনো বানাবেন না।",
+    `Personality: ${agent.personality}. Language: ${agent.languageMode}.`,
+    agent.systemInstructions ? `মালিকের বিশেষ নির্দেশনা:\n${agent.systemInstructions}` : "",
+    rules.length ? `ব্যবসায়িক নিয়ম:\n${rules.map((r) => `- ${r.ruleText}`).join("\n")}` : "",
     knowledge.length
-      ? `Knowledge base:\n${knowledge.map((k) => `### ${k.title}\n${k.content}`).join("\n\n")}`
-      : "No static knowledge uploaded.",
+      ? `════ দোকানের পণ্য তালিকা (শুধু এখান থেকে তথ্য দিন) ════\n${knowledge.map((k) => `### ${k.title}\n${k.content}`).join("\n\n")}\n════════════════════`
+      : "নোট: এখনো নলেজবেসে পণ্য যোগ করা হয়নি।",
   ]
     .filter(Boolean)
     .join("\n");

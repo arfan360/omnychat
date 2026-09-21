@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
-import { requireWorkspaceRole } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
-import { workspaceMembers } from "@/db/schema.core";
 import { aiCalls, aiCallMessages, aiCallSchedules } from "@/db/schema.voice";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -19,16 +18,11 @@ export async function POST(request: NextRequest) {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const workspaceId = context.activeWorkspace.id;
 
-  if (!membership) return NextResponse.json({ error: "No workspace" }, { status: 404 });
-
-  await requireWorkspaceRole(session.userId, membership.workspaceId, ["owner", "admin"]);
-  const workspaceId = membership.workspaceId;
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin"]);
 
   const body = await request.json().catch(() => ({}));
   const parsed = CleanupSchema.safeParse(body);

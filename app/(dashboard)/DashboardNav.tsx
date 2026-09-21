@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useState } from "react";
 import { useLocale } from "@/app/providers";
 import { ThemeLocaleToggle } from "./ThemeLocaleToggle";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
@@ -22,6 +23,11 @@ const NAV_ITEMS: Array<{ href: string; labelKey: DictionaryKey; icon: string }> 
   { href: "/activity", labelKey: "nav_activity", icon: "🧾" },
   { href: "/settings", labelKey: "nav_settings", icon: "⚙️" },
 ];
+
+// Primary 4 items for mobile bottom bar
+const MOBILE_PRIMARY = NAV_ITEMS.slice(0, 4);
+// The rest go in the "More" drawer
+const MOBILE_MORE = NAV_ITEMS.slice(4);
 
 export function DesktopSidebar() {
   const { t } = useLocale();
@@ -80,25 +86,82 @@ export function MobileHeader() {
 export function MobileBottomNav() {
   const { t } = useLocale();
   const pathname = usePathname();
-  const primaryItems = NAV_ITEMS.slice(0, 5); // Inbox->Conversation->Reply is the priority mobile flow (Dashboard, Inbox, Agents, Voice, Phone Numbers)
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  // Check if any "more" item is active
+  const moreActive = MOBILE_MORE.some((item) => pathname?.startsWith(item.href));
 
   return (
-    <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white/95 dark:bg-neutral-900/95 backdrop-blur border-t border-neutral-200 dark:border-neutral-800 flex justify-around py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
-      {primaryItems.map((item) => {
-        const active = pathname?.startsWith(item.href);
-        return (
-          <Link
-            key={item.href}
-            href={item.href}
-            className={`flex flex-col items-center gap-0.5 text-[10px] px-2 py-1 rounded-lg min-w-[56px] ${
-              active ? "text-neutral-900 dark:text-neutral-50" : "text-neutral-500 dark:text-neutral-500"
-            }`}
-          >
-            <span className={`text-lg leading-none ${active ? "scale-110" : ""}`} aria-hidden>{item.icon}</span>
-            <span className="leading-none">{t(item.labelKey)}</span>
-          </Link>
-        );
-      })}
-    </nav>
+    <>
+      {/* More Drawer Backdrop */}
+      {moreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-40 bg-black/40 backdrop-blur-sm"
+          onClick={() => setMoreOpen(false)}
+        />
+      )}
+
+      {/* More Items Drawer (slides up from bottom) */}
+      {moreOpen && (
+        <div className="md:hidden fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] inset-x-0 z-50 bg-white dark:bg-neutral-900 border-t border-neutral-200 dark:border-neutral-800 rounded-t-2xl shadow-xl px-4 py-3 animate-in slide-in-from-bottom-4 duration-200">
+          <div className="w-10 h-1 bg-neutral-200 dark:bg-neutral-700 rounded-full mx-auto mb-3" />
+          <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 mb-2 px-1">More Pages</p>
+          <div className="grid grid-cols-4 gap-1">
+            {MOBILE_MORE.map((item) => {
+              const active = pathname?.startsWith(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMoreOpen(false)}
+                  className={`flex flex-col items-center gap-1 px-1 py-2.5 rounded-xl text-center transition ${
+                    active
+                      ? "bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900"
+                      : "hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-400"
+                  }`}
+                >
+                  <span className="text-xl leading-none">{item.icon}</span>
+                  <span className="text-[10px] leading-none font-medium">{t(item.labelKey)}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Nav Bar */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white/95 dark:bg-neutral-900/95 backdrop-blur border-t border-neutral-200 dark:border-neutral-800 flex justify-around py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] z-30">
+        {MOBILE_PRIMARY.map((item) => {
+          const active = pathname?.startsWith(item.href);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`flex flex-col items-center gap-0.5 text-[10px] px-2 py-1 rounded-lg min-w-[56px] transition ${
+                active ? "text-neutral-900 dark:text-neutral-50" : "text-neutral-500 dark:text-neutral-500"
+              }`}
+            >
+              <span className={`text-lg leading-none ${active ? "scale-110" : ""}`} aria-hidden>{item.icon}</span>
+              <span className="leading-none">{t(item.labelKey)}</span>
+            </Link>
+          );
+        })}
+
+        {/* "More" button */}
+        <button
+          onClick={() => setMoreOpen((p) => !p)}
+          className={`flex flex-col items-center gap-0.5 text-[10px] px-2 py-1 rounded-lg min-w-[56px] transition cursor-pointer ${
+            moreActive || moreOpen
+              ? "text-neutral-900 dark:text-neutral-50"
+              : "text-neutral-500 dark:text-neutral-500"
+          }`}
+        >
+          <span className={`text-lg leading-none ${moreOpen ? "rotate-180 scale-110" : ""} transition-transform`} aria-hidden>
+            ⋯
+          </span>
+          <span className="leading-none">আরও</span>
+        </button>
+      </nav>
+    </>
   );
 }

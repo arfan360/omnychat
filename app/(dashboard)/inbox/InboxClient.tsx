@@ -25,18 +25,37 @@ interface Props {
   conversations: ConversationItem[];
 }
 
-export default function InboxClient({ conversations }: Props) {
+type DeleteAction =
+  | { type: "conversation"; id: string; name: string }
+  | { type: "clear_history"; id: string; name: string }
+  | { type: "message"; id: string };
+
+export default function InboxClient({ conversations: initialConversations }: Props) {
   const router = useRouter();
-  const [selectedId, setSelectedId] = useState<string | null>(conversations[0]?.id ?? null);
+  const [convList, setConvList] = useState<ConversationItem[]>(initialConversations);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [sending, setSending] = useState(false);
   const [togglingMode, setTogglingMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [deleteMenuOpen, setDeleteMenuOpen] = useState(false);
+  const [activeDeleteAction, setActiveDeleteAction] = useState<DeleteAction | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const selectedConv = conversations.find((c) => c.id === selectedId) ?? null;
+  // Sync if initialConversations change & auto-select only on desktop screens (>=768px)
+  useEffect(() => {
+    setConvList(initialConversations);
+    if (!selectedId && initialConversations.length > 0) {
+      if (typeof window !== "undefined" && window.innerWidth >= 768) {
+        setSelectedId(initialConversations[0].id);
+      }
+    }
+  }, [initialConversations]);
+
+  const selectedConv = convList.find((c) => c.id === selectedId) ?? null;
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -134,7 +153,50 @@ export default function InboxClient({ conversations }: Props) {
     }
   };
 
-  const filteredConversations = conversations.filter((c) => {
+  // Perform confirmed deletion
+  const handleExecuteDelete = async () => {
+    if (!activeDeleteAction || isDeleting) return;
+    setIsDeleting(true);
+
+    try {
+      if (activeDeleteAction.type === "conversation") {
+        const res = await fetch(`/api/inbox/conversations?conversationId=${activeDeleteAction.id}`, {
+          method: "DELETE",
+        });
+        if (res.ok) {
+          const nextList = convList.filter((c) => c.id !== activeDeleteAction.id);
+          setConvList(nextList);
+          if (selectedId === activeDeleteAction.id) {
+            setSelectedId(nextList[0]?.id ?? null);
+          }
+          router.refresh();
+        }
+      } else if (activeDeleteAction.type === "clear_history") {
+        const res = await fetch(`/api/inbox/messages?conversationId=${activeDeleteAction.id}`, {
+          method: "DELETE",
+        });
+        if (res.ok) {
+          setMessages([]);
+          router.refresh();
+        }
+      } else if (activeDeleteAction.type === "message") {
+        const res = await fetch(`/api/inbox/messages?messageId=${activeDeleteAction.id}`, {
+          method: "DELETE",
+        });
+        if (res.ok) {
+          setMessages((prev) => prev.filter((m) => m.id !== activeDeleteAction.id));
+        }
+      }
+    } catch {
+      alert("মুছে ফেলতে সমস্যা হয়েছে। দয়া করে আবার চেষ্টা করুন।");
+    } finally {
+      setIsDeleting(false);
+      setActiveDeleteAction(null);
+      setDeleteMenuOpen(false);
+    }
+  };
+
+  const filteredConversations = convList.filter((c) => {
     const query = searchQuery.toLowerCase().trim();
     if (!query) return true;
     const name = (c.contactName || c.contactExternalId).toLowerCase();
@@ -160,22 +222,22 @@ export default function InboxClient({ conversations }: Props) {
     }
   };
 
-  if (conversations.length === 0) {
+  if (convList.length === 0) {
     return (
       <div className="text-center py-16 px-4">
         <span className="text-4xl">💬</span>
         <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-100 mt-3">
-          Inbox is empty
+          ইনবক্স খালি (Inbox is empty)
         </h3>
         <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 max-w-sm mx-auto">
-          Once you connect a channel or test the Website Chat widget, customer conversations will appear here automatically.
+          কানেক্টেড ফেসবুক, হোয়াটসঅ্যাপ বা ওয়েবসাইট চ্যাটে কোনো গ্রাহক বার্তা পাঠালে তা স্বয়ংক্রিয়ভাবে এখানে চলে আসবে।
         </p>
       </div>
     );
   }
 
   return (
-    <div className="flex h-[calc(100vh-5rem)] md:h-[calc(100vh-4rem)] border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden bg-white dark:bg-neutral-900 shadow-xs">
+    <div className="flex h-[calc(100vh-12rem)] md:h-[calc(100vh-4rem)] border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden bg-white dark:bg-neutral-900 shadow-xs relative">
       {/* Left Column: Conversation List */}
       <div
         className={`w-full md:w-80 lg:w-96 flex flex-col border-r border-neutral-200 dark:border-neutral-800 ${
@@ -186,7 +248,7 @@ export default function InboxClient({ conversations }: Props) {
         <div className="p-3 border-b border-neutral-200 dark:border-neutral-800">
           <input
             type="text"
-            placeholder="Search conversations..."
+            placeholder="Search conversations / খুঁজুন..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/30"
@@ -248,45 +310,104 @@ export default function InboxClient({ conversations }: Props) {
         {selectedConv ? (
           <>
             {/* Thread Header */}
-            <div className="p-3.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between bg-white dark:bg-neutral-900">
-              <div className="flex items-center gap-3">
+            <div className="p-3.5 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between bg-white dark:bg-neutral-900 gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   onClick={() => setSelectedId(null)}
-                  className="md:hidden text-neutral-500 hover:text-neutral-700 text-sm p-1"
+                  className="md:hidden text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 text-base p-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700"
+                  aria-label="Back to conversations list"
                 >
                   ←
                 </button>
-                <div className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center text-sm">
+                <div className="w-8 h-8 rounded-full bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center text-sm shrink-0">
                   {getChannelIcon(selectedConv.channelType)}
                 </div>
-                <div>
-                  <h4 className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                <div className="min-w-0">
+                  <h4 className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 truncate">
                     {selectedConv.contactName || selectedConv.contactExternalId}
                   </h4>
-                  <p className="text-[10px] text-neutral-500 dark:text-neutral-400 capitalize">
-                    {selectedConv.channelName || selectedConv.channelType} · {selectedConv.contactExternalId}
+                  <p className="text-[10px] text-neutral-500 dark:text-neutral-400 capitalize truncate">
+                    {selectedConv.channelName || selectedConv.channelType}
                   </p>
                 </div>
               </div>
 
-              {/* Take over / Return to AI toggle */}
-              <div className="flex items-center gap-2">
-                <span
-                  className={`text-[10px] font-semibold px-2.5 py-1 rounded-full ${
-                    selectedConv.mode === "ai"
-                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                      : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                  }`}
-                >
-                  {selectedConv.mode === "ai" ? "🤖 AI Responding" : "👤 Human Agent Active"}
-                </span>
+              {/* Action Controls: Mode Switch & Delete Actions */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {/* Mode Indicator & Switch */}
                 <button
                   onClick={handleToggleMode}
                   disabled={togglingMode}
-                  className="text-xs px-3 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 font-medium transition cursor-pointer"
+                  title="Click to toggle between AI and Human mode"
+                  className={`text-[11px] px-2.5 py-1.5 rounded-lg font-medium border transition cursor-pointer flex items-center gap-1.5 ${
+                    selectedConv.mode === "ai"
+                      ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                      : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                  }`}
                 >
-                  {selectedConv.mode === "ai" ? "Take over (হাতে নিন)" : "Return to AI (AI-কে দিন)"}
+                  <span>{selectedConv.mode === "ai" ? "🤖 AI" : "👤 Human"}</span>
+                  <span className="hidden sm:inline text-[10px] opacity-80">
+                    ({selectedConv.mode === "ai" ? "হাতে নিন" : "AI দিন"})
+                  </span>
                 </button>
+
+                {/* Delete / Clear History Dropdown */}
+                <div className="relative">
+                  <button
+                    onClick={() => setDeleteMenuOpen((prev) => !prev)}
+                    className="p-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-xs transition cursor-pointer flex items-center gap-1"
+                    title="চ্যাট হিস্ট্রি বা কনভারসেশন মুছুন"
+                  >
+                    <span>🗑️</span>
+                    <span className="hidden sm:inline text-[11px] font-medium text-red-600 dark:text-red-400">মুছুন</span>
+                  </button>
+
+                  {deleteMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-20"
+                        onClick={() => setDeleteMenuOpen(false)}
+                      />
+                      <div className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-lg z-30 py-1 text-xs animate-in fade-in slide-in-from-top-1">
+                        <button
+                          onClick={() => {
+                            setDeleteMenuOpen(false);
+                            setActiveDeleteAction({
+                              type: "clear_history",
+                              id: selectedConv.id,
+                              name: selectedConv.contactName || selectedConv.contactExternalId,
+                            });
+                          }}
+                          className="w-full text-left px-3.5 py-2 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 flex items-center gap-2 transition"
+                        >
+                          <span>🧹</span>
+                          <div>
+                            <p className="font-medium">মেসেজ হিস্ট্রি ক্লিয়ার করুন</p>
+                            <p className="text-[10px] text-neutral-400">কনভারসেশন রেখে মেসেজ মুছবে</p>
+                          </div>
+                        </button>
+                        <div className="border-t border-neutral-100 dark:border-neutral-700/60 my-1" />
+                        <button
+                          onClick={() => {
+                            setDeleteMenuOpen(false);
+                            setActiveDeleteAction({
+                              type: "conversation",
+                              id: selectedConv.id,
+                              name: selectedConv.contactName || selectedConv.contactExternalId,
+                            });
+                          }}
+                          className="w-full text-left px-3.5 py-2 hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400 flex items-center gap-2 transition font-medium"
+                        >
+                          <span>🗑️</span>
+                          <div>
+                            <p className="font-semibold">কনভারসেশন ডিলিট করুন</p>
+                            <p className="text-[10px] text-red-500/80">সম্পূর্ণ থ্রেড চিরতরে মুছে যাবে</p>
+                          </div>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -294,11 +415,12 @@ export default function InboxClient({ conversations }: Props) {
             <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-neutral-50/50 dark:bg-neutral-950/40">
               {loadingMessages ? (
                 <div className="flex items-center justify-center h-full text-xs text-neutral-400">
-                  Loading conversation history…
+                  মেসেজ লোড হচ্ছে…
                 </div>
               ) : messages.length === 0 ? (
-                <div className="flex items-center justify-center h-full text-xs text-neutral-400">
-                  No messages recorded in this conversation yet.
+                <div className="flex flex-col items-center justify-center h-full text-xs text-neutral-400 gap-1">
+                  <span>💬</span>
+                  <p>এই কনভারসেশনে কোনো মেসেজ নেই।</p>
                 </div>
               ) : (
                 messages.map((m) => {
@@ -309,7 +431,7 @@ export default function InboxClient({ conversations }: Props) {
                   return (
                     <div
                       key={m.id}
-                      className={`flex flex-col ${isCustomer ? "items-start" : "items-end"}`}
+                      className={`flex flex-col group ${isCustomer ? "items-start" : "items-end"}`}
                     >
                       <div className="flex items-center gap-1.5 mb-1 px-1">
                         <span className="text-[10px] font-medium text-neutral-400 dark:text-neutral-500">
@@ -327,6 +449,14 @@ export default function InboxClient({ conversations }: Props) {
                             minute: "2-digit",
                           })}
                         </span>
+                        {/* Single Message Delete Button (visible on hover or tap) */}
+                        <button
+                          onClick={() => setActiveDeleteAction({ type: "message", id: m.id })}
+                          title="এই মেসেজটি মুছুন"
+                          className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 text-neutral-400 hover:text-red-500 rounded text-[10px]"
+                        >
+                          🗑️
+                        </button>
                       </div>
 
                       <div
@@ -356,8 +486,8 @@ export default function InboxClient({ conversations }: Props) {
                 type="text"
                 placeholder={
                   selectedConv.mode === "ai"
-                    ? "Type a message (will switch conversation to Human mode)…"
-                    : "Type your reply to customer…"
+                    ? "মেসেজ লিখুন (পাঠালে এটি Human মোডে সুইচ হবে)…"
+                    : "গ্রাহককে উত্তর লিখুন…"
                 }
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
@@ -367,19 +497,67 @@ export default function InboxClient({ conversations }: Props) {
               <button
                 type="submit"
                 disabled={!replyText.trim() || sending}
-                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-40 shadow-xs transition cursor-pointer"
+                className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-40 shadow-xs transition cursor-pointer shrink-0"
               >
-                {sending ? "Sending…" : "Send (পাঠান)"}
+                {sending ? "পাঠানো হচ্ছে…" : "পাঠান (Send)"}
               </button>
             </form>
           </>
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center text-neutral-400 dark:text-neutral-500 text-xs">
+          <div className="flex-1 flex flex-col items-center justify-center text-neutral-400 dark:text-neutral-500 text-xs p-6 text-center">
             <span className="text-3xl mb-2">👈</span>
-            Select a conversation from the list to view the chat history.
+            <p>চ্যাট হিস্ট্রি দেখতে বাম পাশের তালিকা থেকে একটি কনভারসেশন নির্বাচন করুন।</p>
           </div>
         )}
       </div>
+
+      {/* Confirmation Modal for Deletion */}
+      {activeDeleteAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 p-5 shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-red-100 dark:bg-red-950/60 flex items-center justify-center text-lg text-red-600 shrink-0">
+                🗑️
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
+                  {activeDeleteAction.type === "conversation"
+                    ? "কনভারসেশন মুছে ফেলতে চান?"
+                    : activeDeleteAction.type === "clear_history"
+                    ? "সকল মেসেজ হিস্ট্রি ক্লিয়ার করবেন?"
+                    : "এই মেসেজটি মুছে ফেলবেন?"}
+                </h3>
+                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                  {activeDeleteAction.type === "conversation"
+                    ? `${activeDeleteAction.name}-এর সম্পূর্ণ কনভারসেশনটি চিরতরে মুছে ফেলা হবে।`
+                    : activeDeleteAction.type === "clear_history"
+                    ? "এই গ্রাহকের সাথে সকল মেসেজ মুছে যাবে, তবে কনভারসেশন লিস্টে থাকবে।"
+                    : "নির্বাচিত মেসেজটি চ্যাট হিস্ট্রি থেকে স্থায়ীভাবে মুছে যাবে।"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
+              <button
+                type="button"
+                onClick={() => setActiveDeleteAction(null)}
+                disabled={isDeleting}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition cursor-pointer"
+              >
+                বাতিল (Cancel)
+              </button>
+              <button
+                type="button"
+                onClick={handleExecuteDelete}
+                disabled={isDeleting}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 transition cursor-pointer shadow-xs"
+              >
+                {isDeleting ? "মুছে ফেলা হচ্ছে…" : "হ্যাঁ, মুছে ফেলুন (Confirm)"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

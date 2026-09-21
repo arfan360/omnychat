@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
-import { requireWorkspaceRole } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
-import { workspaceMembers } from "@/db/schema.core";
 import { aiCallMessages, aiCalls } from "@/db/schema.voice";
 import { eq, and, asc } from "drizzle-orm";
 
@@ -18,21 +17,17 @@ export async function GET(
 
   const { id: callId } = await params;
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const workspaceId = context.activeWorkspace.id;
 
-  if (!membership) return NextResponse.json({ error: "No workspace" }, { status: 404 });
-
-  await requireWorkspaceRole(session.userId, membership.workspaceId, ["owner", "admin", "agent"]);
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin", "agent"]);
 
   // Verify call belongs to this workspace
   const [call] = await db
     .select({ id: aiCalls.id })
     .from(aiCalls)
-    .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, membership.workspaceId)))
+    .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, workspaceId)))
     .limit(1);
 
   if (!call) return NextResponse.json({ error: "Call not found" }, { status: 404 });

@@ -1,8 +1,8 @@
 import { getSession } from "@/lib/auth/session";
 import { db } from "@/db";
-import { workspaceMembers } from "@/db/schema.core";
+import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { connectedApps, connectedAppPermissions } from "@/db/schema.connected-apps";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { encryptSecret, decryptSecret } from "@/lib/security/encryption";
 import { revalidatePath } from "next/cache";
 
@@ -52,12 +52,8 @@ async function connectApp(formData: FormData) {
   const session = await getSession();
   if (!session) return;
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
-  if (!membership || !["owner", "admin"].includes(membership.role)) return;
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context || !["owner", "admin"].includes(context.activeWorkspace.role)) return;
 
   const appType = String(formData.get("appType") ?? "ecommerce");
   const displayName = String(formData.get("displayName") ?? "").trim();
@@ -72,7 +68,7 @@ async function connectApp(formData: FormData) {
   const [app] = await db
     .insert(connectedApps)
     .values({
-      workspaceId: membership.workspaceId,
+      workspaceId: context.activeWorkspace.id,
       appType,
       displayName,
       baseUrl,
@@ -109,12 +105,8 @@ async function retestConnection(formData: FormData) {
   const session = await getSession();
   if (!session) return;
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
-  if (!membership || !["owner", "admin"].includes(membership.role)) return;
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context || !["owner", "admin"].includes(context.activeWorkspace.role)) return;
 
   const appId = String(formData.get("appId"));
   const [app] = await db
@@ -126,10 +118,10 @@ async function retestConnection(formData: FormData) {
       workspaceId: connectedApps.workspaceId,
     })
     .from(connectedApps)
-    .where(eq(connectedApps.id, appId))
+    .where(and(eq(connectedApps.id, appId), eq(connectedApps.workspaceId, context.activeWorkspace.id)))
     .limit(1);
 
-  if (!app || app.workspaceId !== membership.workspaceId || !app.baseUrl || !app.encryptedCredentials) return;
+  if (!app || !app.baseUrl || !app.encryptedCredentials) return;
 
   const apiKey = decryptSecret({ ciphertext: app.encryptedCredentials, iv: app.credentialsIv!, tag: app.credentialsTag! });
   const testResult = await testConnection(app.baseUrl, apiKey);
@@ -151,15 +143,10 @@ export default async function ConnectedAppsPage() {
   const session = await getSession();
   if (!session) return null;
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return null;
 
-  const apps = membership
-    ? await db.select().from(connectedApps).where(eq(connectedApps.workspaceId, membership.workspaceId))
-    : [];
+  const apps = await db.select().from(connectedApps).where(eq(connectedApps.workspaceId, context.activeWorkspace.id));
 
   return (
     <div className="p-4 md:p-8 max-w-2xl space-y-8">

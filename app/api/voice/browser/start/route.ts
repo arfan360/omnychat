@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
 import { db } from "@/db";
-import { workspaceMembers } from "@/db/schema.core";
+import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { aiAgents } from "@/db/schema.ai";
 import { aiCalls } from "@/db/schema.voice";
 import { and, eq } from "drizzle-orm";
@@ -17,24 +17,21 @@ export async function POST() {
   const session = await getSession();
   if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
-  if (!membership) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const workspaceId = context.activeWorkspace.id;
 
   const [agent] = await db
     .select({ id: aiAgents.id, greeting: aiAgents.greeting, name: aiAgents.name })
     .from(aiAgents)
-    .where(and(eq(aiAgents.workspaceId, membership.workspaceId), eq(aiAgents.isActive, true)))
+    .where(and(eq(aiAgents.workspaceId, workspaceId), eq(aiAgents.isActive, true)))
     .limit(1);
   if (!agent) return NextResponse.json({ error: "No active AI agent configured for this workspace" }, { status: 400 });
 
   const [call] = await db
     .insert(aiCalls)
     .values({
-      workspaceId: membership.workspaceId,
+      workspaceId,
       agentId: agent.id,
       source: "browser",
       direction: "inbound",

@@ -74,7 +74,7 @@ export default async function AgentsPage() {
     (await db.select({ id: aiProviderKeys.id }).from(aiProviderKeys).where(eq(aiProviderKeys.workspaceId, workspaceId)).limit(1)).length > 0;
 
   return (
-    <div className="p-4 md:p-8 max-w-2xl space-y-6">
+    <div className="p-4 md:p-8 max-w-3xl mx-auto space-y-6">
       <div>
         <h1 className="text-xl md:text-2xl font-bold text-neutral-900 dark:text-neutral-100 mb-1">AI Agents</h1>
         <p className="text-sm text-neutral-500 dark:text-neutral-400">
@@ -159,10 +159,13 @@ export default async function AgentsPage() {
 
           <div>
             <label className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-              Business-specific instructions (কাস্টম নির্দেশনা)
+              Business-specific instructions (কাস্টম বিক্রয় ও ব্যবসায়িক নির্দেশনা)
             </label>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 mb-1.5">
+              💡 কোনো পণ্য স্টকে না থাকলে AI সরাসরি 'না' না বলে নলেজবেস থেকে প্রাসঙ্গিক বিকল্প অফার করে কাস্টমারকে কেনাকাটায় উদ্বুদ্ধ করবে।
+            </p>
             <textarea name="systemInstructions" defaultValue={agent.systemInstructions ?? ""} rows={3}
-              placeholder="e.g. সবসময় ভদ্রভাবে উত্তর দিন। আমাদের যেকোনো পন্যে ৭ দিনের রিপ্লেসমেন্ট গ্যারান্টি আছে উল্লেখ করুন।"
+              placeholder="e.g. কোনো পণ্য না থাকলে সরাসরি 'না' বলবেন না, মিষ্টি ভাষায় বিকল্প সাজেস্ট করুন যাতে কাস্টমার খালি হাতে না ফেরে। কোনো কাস্টমারকে বিরক্ত করবেন না এবং আন্দাজে কিছু বানিয়ে বলবেন না।"
               className="w-full mt-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-800 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
           </div>
 
@@ -184,9 +187,15 @@ export default async function AgentsPage() {
             Allow this agent to use connected-app tools (product/order lookups)
           </label>
 
-          <button type="submit" className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-5 py-2.5 shadow-xs transition cursor-pointer">
-            Save Agent Settings
-          </button>
+          <div className="flex items-center justify-between pt-2 border-t border-neutral-100 dark:border-neutral-800">
+            <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+              সেভ করার পরে সকল চ্যানেলে সাথে সাথে আপডেট হবে।
+            </p>
+            <button type="submit" className="rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-sm font-semibold px-6 py-2.5 shadow-sm transition cursor-pointer flex items-center gap-2">
+              <span>✓</span>
+              <span>Save Agent Settings</span>
+            </button>
+          </div>
         </form>
       ))}
     </div>

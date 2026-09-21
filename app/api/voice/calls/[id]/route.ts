@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
-import { requireWorkspaceRole } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
-import { workspaceMembers } from "@/db/schema.core";
 import { aiCalls } from "@/db/schema.voice";
 import { eq, and } from "drizzle-orm";
 
@@ -18,20 +17,16 @@ export async function DELETE(
 
   const { id: callId } = await params;
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const workspaceId = context.activeWorkspace.id;
 
-  if (!membership) return NextResponse.json({ error: "No workspace" }, { status: 404 });
-
-  await requireWorkspaceRole(session.userId, membership.workspaceId, ["owner", "admin"]);
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin"]);
 
   // Delete the call (aiCallMessages automatically deleted via CASCADE foreign key)
   const deleted = await db
     .delete(aiCalls)
-    .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, membership.workspaceId)))
+    .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, workspaceId)))
     .returning({ id: aiCalls.id });
 
   if (deleted.length === 0) {

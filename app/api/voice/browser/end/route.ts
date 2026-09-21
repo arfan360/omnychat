@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
 import { db } from "@/db";
-import { workspaceMembers } from "@/db/schema.core";
+import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { aiCalls } from "@/db/schema.voice";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -16,17 +16,14 @@ export async function POST(request: NextRequest) {
   if (!parsed.success) return NextResponse.json({ error: "Invalid input" }, { status: 400 });
   const { callId, status } = parsed.data;
 
-  const [membership] = await db
-    .select({ workspaceId: workspaceMembers.workspaceId })
-    .from(workspaceMembers)
-    .where(eq(workspaceMembers.userId, session.userId))
-    .limit(1);
-  if (!membership) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const workspaceId = context.activeWorkspace.id;
 
   const [call] = await db
     .select({ id: aiCalls.id, startedAt: aiCalls.startedAt })
     .from(aiCalls)
-    .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, membership.workspaceId)))
+    .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, workspaceId)))
     .limit(1);
   if (!call) return NextResponse.json({ error: "Call not found for this workspace" }, { status: 404 });
 

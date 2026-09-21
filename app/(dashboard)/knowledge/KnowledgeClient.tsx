@@ -25,6 +25,7 @@ export default function KnowledgeClient({ initialItems, workspaceName }: Knowled
   const [url, setUrl] = useState("");
   const [customTitle, setCustomTitle] = useState("");
   const [isScraping, setIsScraping] = useState(false);
+  const [isSyncingFb, setIsSyncingFb] = useState(false);
   const [scrapingStep, setScrapingStep] = useState<string | null>(null);
   const [scrapeError, setScrapeError] = useState<string | null>(null);
 
@@ -94,6 +95,43 @@ export default function KnowledgeClient({ initialItems, workspaceName }: Knowled
       setScrapeError(err instanceof Error ? err.message : "ওয়েবসাইট স্ক্র্যাপ করার সময় ত্রুটি ঘটেছে।");
     } finally {
       setIsScraping(false);
+      setScrapingStep(null);
+    }
+  }
+
+  // Handle Facebook Page Auto-Sync via Graph API
+  async function handleSyncFacebook() {
+    setIsSyncingFb(true);
+    setScrapeError(null);
+    setSaveSuccessMsg(null);
+    setScrapingStep("📘 ফেসবুক পেজের পোস্ট ও প্রোডাক্ট ডাটা সংগ্রহ করা হচ্ছে...");
+
+    try {
+      const stepTimer = setTimeout(() => {
+        setScrapingStep("🤖 গুগল এআই দিয়ে ফেসবুক পেজের তথ্য ও অফার সাজানো হচ্ছে...");
+      }, 3500);
+
+      const res = await fetch("/api/knowledge/facebook-sync", { method: "POST" });
+      clearTimeout(stepTimer);
+
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "ফেসবুক পেজ থেকে তথ্য সিঙ্ক করা সম্ভব হয়নি।");
+      }
+
+      setEditingItem({
+        title: `${data.pageName} - ফেসবুক পেজ নলেজ`,
+        content: data.aiSummary || "",
+        sourceType: "url",
+        sourceUrl: data.sourceUrl,
+        isNewFromScrape: true,
+        detectedPhones: data.detectedPhones || [],
+        detectedEmails: data.detectedEmails || [],
+      });
+    } catch (err: unknown) {
+      setScrapeError(err instanceof Error ? err.message : "ফেসবুক ডাটা সিঙ্ক করার সময় ত্রুটি ঘটেছে।");
+    } finally {
+      setIsSyncingFb(false);
       setScrapingStep(null);
     }
   }
@@ -269,21 +307,21 @@ export default function KnowledgeClient({ initialItems, workspaceName }: Knowled
         </div>
       )}
 
-      {/* Dual Ingestion Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+      {/* Ingestion Cards: Website + Facebook Page + Direct Text */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Method 1: AI Website Scraper */}
         <div className="bg-white dark:bg-neutral-900 border-2 border-blue-500/20 dark:border-blue-500/30 rounded-2xl p-5 shadow-xs flex flex-col justify-between relative overflow-hidden">
           <div className="absolute top-0 right-0 bg-blue-600 text-white text-[10px] font-bold px-3 py-0.5 rounded-bl-lg uppercase tracking-wide">
-            স্বয়ংক্রিয় এআই
+            ওয়েবসাইট এআই
           </div>
 
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm font-bold text-blue-600 dark:text-blue-400">
               <span className="text-lg">🌐</span>
-              <span>Website Scraper & AI Synthesizer (ওয়েবসাইট লিংক)</span>
+              <span>Website Scraper (ওয়েবসাইট লিংক)</span>
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              আপনার অনলাইন শপ বা ওয়েবসাইটের লিংক দিন। এআই পুরো সাইট পড়ে পণ্যের দাম, পলিসি ও নিয়মাবলী আপনার সামনে গুছিয়ে আনবে।
+              আপনার ওয়েবসাইটের লিংক দিন। এআই পুরো সাইট পড়ে পণ্যের দাম, পলিসি ও নিয়মাবলী সাজিয়ে আনবে।
             </p>
 
             <form onSubmit={handleScrapeWebsite} className="space-y-3 pt-1">
@@ -342,12 +380,58 @@ export default function KnowledgeClient({ initialItems, workspaceName }: Knowled
           </div>
         </div>
 
-        {/* Method 2: Manual Text / Custom Policy Ingestion */}
+        {/* Method 2: Facebook Page Auto-Sync */}
+        <div className="bg-white dark:bg-neutral-900 border-2 border-indigo-500/20 dark:border-indigo-500/30 rounded-2xl p-5 shadow-xs flex flex-col justify-between relative overflow-hidden">
+          <div className="absolute top-0 right-0 bg-indigo-600 text-white text-[10px] font-bold px-3 py-0.5 rounded-bl-lg uppercase tracking-wide">
+            ফেসবুক ১-ক্লিক
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-indigo-600 dark:text-indigo-400">
+              <span className="text-lg">📘</span>
+              <span>Facebook Page Sync (ফেসবুক পেজ)</span>
+            </div>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              আপনার কানেক্টেড ফেসবুক পেজের পোস্ট, বিবরণ, প্রোডাক্টের দাম ও ফোন নম্বর এআই স্বয়ংক্রিয়ভাবে পড়ে নলেজবেসে সাজিয়ে আনবে।
+            </p>
+
+            <div className="pt-2 space-y-2">
+              <button
+                type="button"
+                onClick={handleSyncFacebook}
+                disabled={isSyncingFb || isScraping}
+                className="w-full py-2.5 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer transition shadow-xs flex items-center justify-center gap-2"
+              >
+                {isSyncingFb ? (
+                  <>
+                    <span className="animate-spin text-sm">⏳</span>
+                    <span>{scrapingStep || "ফেসবুক ডাটা আনা হচ্ছে..."}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>⚡</span>
+                    <span>ফেসবুক পেজ থেকে তথ্য আনুন</span>
+                  </>
+                )}
+              </button>
+              <p className="text-[10px] text-neutral-400 text-center">
+                (Channels পেজে ফেসবুক পেজ কানেক্ট থাকতে হবে)
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between text-[11px] text-neutral-400">
+            <span>✓ মেটা গ্রাফ এপিআই ইন্টিগ্রেশন</span>
+            <span>✓ সাম্প্রতিক প্রোডাক্ট পোস্ট রিড</span>
+          </div>
+        </div>
+
+        {/* Method 3: Manual Text / Custom Policy Ingestion */}
         <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 shadow-xs flex flex-col justify-between">
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm font-bold text-neutral-900 dark:text-neutral-100">
               <span className="text-lg">📝</span>
-              <span>Manual Text & Store Rules (ম্যানুয়াল নিয়ম ও পলিসি)</span>
+              <span>Manual Text & Store Rules (ম্যানুয়াল নিয়ম)</span>
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
               আপনার ব্যবসার নিয়মাবলী, রিটার্ন পলিসি, ডেলিভারি চার্জ বা প্রশ্নোত্তর সরাসরি লিখে সেভ করুন।

@@ -139,6 +139,12 @@ export async function POST(req: NextRequest) {
     deliveryStatus: "delivered",
   });
 
+  // Bump conversation timestamp so it appears at top of dashboard inbox
+  await db
+    .update(conversations)
+    .set({ lastMessageAt: new Date(), updatedAt: new Date() })
+    .where(eq(conversations.id, conversationId));
+
   return NextResponse.json({
     ok: true,
     conversationId,

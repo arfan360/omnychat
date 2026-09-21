@@ -7,6 +7,7 @@ import { setTelegramWebhook } from "@/lib/telegram/client";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { revalidatePath } from "next/cache";
 import WebsiteEmbedCard from "./WebsiteEmbedCard";
+import ChannelRowCard from "./ChannelRowCard";
 
 /**
  * Connects a Facebook Page by storing its Page ID + encrypted Page
@@ -223,7 +224,7 @@ export default async function ChannelsPage({
   const rows = await db.select().from(channels).where(eq(channels.workspaceId, context.activeWorkspace.id));
 
   return (
-    <div className="p-4 md:p-8 max-w-xl space-y-8">
+    <div className="p-4 md:p-8 max-w-4xl mx-auto space-y-8">
       <div>
         <h1 className="text-lg font-semibold text-neutral-900 dark:text-neutral-100 mb-1">Channels</h1>
         <p className="text-sm text-neutral-500 dark:text-neutral-400 mb-4">
@@ -299,93 +300,88 @@ export default async function ChannelsPage({
           </div>
         </div>
 
-        <div className="space-y-2 mb-6">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-2">Connected Channels ({rows.length})</h2>
+        <div className="space-y-3 mb-6">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-2">
+            কানেক্টেড চ্যানেলসমূহ (Connected Channels: {rows.length})
+          </h2>
           {rows.map((c) => (
-            <div key={c.id} className="flex items-center justify-between rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-4 py-3 gap-3">
-              <div>
-                <p className="text-sm font-medium text-neutral-900 dark:text-neutral-100">{c.displayName}</p>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 capitalize">{c.channelType} · {c.externalAccountId}</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className={`text-xs px-2.5 py-1 rounded-full font-medium ${c.status === "connected" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300" : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400"}`}>
-                  {c.status === "connected" ? "Connected ✓" : c.status}
-                </span>
-                <form action={disconnectChannel}>
-                  <input type="hidden" name="channelId" value={c.id} />
-                  <button
-                    type="submit"
-                    className="text-xs px-2.5 py-1 text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg border border-red-200 dark:border-red-900/50 transition cursor-pointer"
-                  >
-                    Disconnect
-                  </button>
-                </form>
-              </div>
-            </div>
+            <ChannelRowCard key={c.id} channel={c} onDisconnectAction={disconnectChannel} />
           ))}
-          {rows.length === 0 && <p className="text-sm text-neutral-400 dark:text-neutral-500 italic">No channels connected yet.</p>}
+          {rows.length === 0 && (
+            <p className="text-sm text-neutral-400 dark:text-neutral-500 italic p-3 rounded-xl border border-dashed border-neutral-200 dark:border-neutral-800 text-center">
+              এখনও কোনো চ্যানেল বা ফেসবুক পেজ কানেক্ট করা হয়নি। নিচের ১-ক্লিক ফ্লো অথবা ফর্ম ব্যবহার করে সহজে কানেক্ট করুন।
+            </p>
+          )}
         </div>
 
         <div className="border-t border-neutral-200 dark:border-neutral-800 my-6 pt-6">
           <h2 className="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-4">Manual Developer Connections</h2>
         </div>
 
-        <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3 flex items-center gap-2">
-            <span>📘</span> Connect a Facebook Page
-          </h2>
-        <form action={connectFacebookPage} className="space-y-2 mb-8" autoComplete="off">
-          <input name="pageName" required placeholder="Page name, e.g. ElectroMart" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
-          <input name="pageId" required placeholder="Facebook Page ID" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
-          <input name="pageAccessToken" type="password" required placeholder="Page Access Token" autoComplete="new-password" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
-          <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
-            Get these from your Meta App dashboard → Messenger → Page settings. Also register
-            this webhook URL there: <code>/api/webhooks/facebook</code>.
-          </p>
-          <button type="submit" className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 transition cursor-pointer">Connect Facebook</button>
-        </form>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {/* Facebook */}
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 shadow-xs">
+            <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3 flex items-center gap-2">
+              <span>📘</span> Connect a Facebook Page
+            </h2>
+            <form action={connectFacebookPage} className="space-y-2" autoComplete="off">
+              <input name="pageName" required placeholder="Page name, e.g. ElectroMart" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
+              <input name="pageId" required placeholder="Facebook Page ID" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
+              <input name="pageAccessToken" type="password" required placeholder="Page Access Token" autoComplete="new-password" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/30" />
+              <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                Get these from Meta App dashboard → Messenger → Page settings. Webhook: <code>/api/webhooks/facebook</code>
+              </p>
+              <button type="submit" className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 transition cursor-pointer">Connect Facebook</button>
+            </form>
+          </div>
 
-        <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3 flex items-center gap-2">
-            <span>🟢</span> Connect WhatsApp Business
-          </h2>
-        <form action={connectWhatsApp} className="space-y-2 mb-8" autoComplete="off">
-          <input name="displayName" required placeholder="Label, e.g. ElectroMart WhatsApp" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/30" />
-          <input name="phoneNumberId" required placeholder="WhatsApp phone_number_id" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/30" />
-          <input name="accessToken" type="password" required placeholder="WhatsApp access token" autoComplete="new-password" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/30" />
-          <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
-            Same Meta App as Messenger, different product tab. Get phone_number_id and the
-            access token from Meta App dashboard → WhatsApp → API Setup. Register this webhook
-            URL there: <code>/api/webhooks/whatsapp</code>.
-          </p>
-          <button type="submit" className="rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-medium px-4 py-2 transition cursor-pointer">Connect WhatsApp</button>
-        </form>
+          {/* WhatsApp */}
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 shadow-xs">
+            <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3 flex items-center gap-2">
+              <span>🟢</span> Connect WhatsApp Business
+            </h2>
+            <form action={connectWhatsApp} className="space-y-2" autoComplete="off">
+              <input name="displayName" required placeholder="Label, e.g. ElectroMart WhatsApp" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/30" />
+              <input name="phoneNumberId" required placeholder="WhatsApp phone_number_id" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/30" />
+              <input name="accessToken" type="password" required placeholder="WhatsApp access token" autoComplete="new-password" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500/30" />
+              <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                Meta App → WhatsApp → API Setup. Webhook: <code>/api/webhooks/whatsapp</code>
+              </p>
+              <button type="submit" className="rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-medium px-4 py-2 transition cursor-pointer">Connect WhatsApp</button>
+            </form>
+          </div>
 
-        <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3 mt-8 flex items-center gap-2">
-            <span>📷</span> Connect Instagram
-          </h2>
-        <form action={connectInstagram} className="space-y-2 mb-8" autoComplete="off">
-          <input name="displayName" required placeholder="Label, e.g. ElectroMart Instagram" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/30" />
-          <input name="igAccountId" required placeholder="Instagram professional account ID" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/30" />
-          <input name="accessToken" type="password" required placeholder="Page/Instagram access token" autoComplete="new-password" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/30" />
-          <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
-            Requires the Instagram account to be linked to a Facebook Page in the same Meta
-            App. Register this webhook URL there: <code>/api/webhooks/instagram</code>.
-          </p>
-          <button type="submit" className="rounded-lg bg-pink-600 hover:bg-pink-700 text-white text-sm font-medium px-4 py-2 transition cursor-pointer">Connect Instagram</button>
-        </form>
+          {/* Instagram */}
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 shadow-xs">
+            <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3 flex items-center gap-2">
+              <span>📷</span> Connect Instagram
+            </h2>
+            <form action={connectInstagram} className="space-y-2" autoComplete="off">
+              <input name="displayName" required placeholder="Label, e.g. ElectroMart Instagram" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/30" />
+              <input name="igAccountId" required placeholder="Instagram professional account ID" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/30" />
+              <input name="accessToken" type="password" required placeholder="Page/Instagram access token" autoComplete="new-password" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-500/30" />
+              <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                Instagram linked to Facebook Page in Meta App. Webhook: <code>/api/webhooks/instagram</code>
+              </p>
+              <button type="submit" className="rounded-lg bg-pink-600 hover:bg-pink-700 text-white text-sm font-medium px-4 py-2 transition cursor-pointer">Connect Instagram</button>
+            </form>
+          </div>
 
-        <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3 flex items-center gap-2">
-            <span>✈️</span> Connect Telegram
-          </h2>
-        <form action={connectTelegram} className="space-y-2 mb-8" autoComplete="off">
-          <input name="displayName" required placeholder="Label, e.g. ElectroMart Telegram Bot" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400/30" />
-          <input name="botToken" type="password" required placeholder="Bot token from @BotFather" autoComplete="new-password" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400/30" />
-          <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
-            Create a bot with @BotFather on Telegram to get a token — free, no business
-            verification needed. This will call Telegram&apos;s setWebhook automatically;
-            requires <code>NEXT_PUBLIC_APP_URL</code> to be set to your live deployment URL.
-          </p>
-          <button type="submit" className="rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium px-4 py-2 transition cursor-pointer">Connect Telegram</button>
-        </form>
+          {/* Telegram */}
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 shadow-xs">
+            <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 mb-3 flex items-center gap-2">
+              <span>✈️</span> Connect Telegram
+            </h2>
+            <form action={connectTelegram} className="space-y-2" autoComplete="off">
+              <input name="displayName" required placeholder="Label, e.g. ElectroMart Telegram Bot" autoComplete="off" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400/30" />
+              <input name="botToken" type="password" required placeholder="Bot token from @BotFather" autoComplete="new-password" className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400/30" />
+              <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                Create a bot with @BotFather on Telegram. Requires <code>NEXT_PUBLIC_APP_URL</code> set.
+              </p>
+              <button type="submit" className="rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-sm font-medium px-4 py-2 transition cursor-pointer">Connect Telegram</button>
+            </form>
+          </div>
+        </div>
       </div>
     </div>
   );

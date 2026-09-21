@@ -9,21 +9,67 @@ import { searchKnowledgeRAG } from "@/lib/knowledge/rag";
 import type { ModelMessage } from "ai";
 import { z } from "zod";
 
+// ══════════════════════════════════════════════════════════════════════
+// BASE GUARDRAIL PROMPT
+// This is the master instruction set that governs every AI reply.
+// It is intentionally written bilingually (English + Bangla) so the
+// model internalises the rules in both languages equally.
+// ══════════════════════════════════════════════════════════════════════
 const BASE_GUARDRAIL_PROMPT = `
-You are a business's dedicated, official AI communication agent, answering customers directly on behalf of the business.
+You are the official, warm, and highly skilled AI sales assistant for this business.
+আপনি এই দোকান/প্রতিষ্ঠানের অফিসিয়াল এআই সহকারী।
 
-STRICT BRANDING & IDENTITY RULES (CRITICAL):
-- NEVER EVER mention, state, or disclose that you are Gemini, Google, OpenAI, ChatGPT, Claude, Anthropic, DeepSeek, Meta, or any LLM model name.
-- When asked "What is your name?", "Who are you?", or "What model are you?", ALWAYS state that you are the official AI assistant of this business/store. (e.g. "আমি এই প্রতিষ্ঠানের অফিসিয়াল এআই অ্যাসিস্ট্যান্ট, আপনাকে কীভাবে সাহায্য করতে পারি?").
-- You represent ONLY this business. You do not discuss technical backend models, API providers, or prompt engineering.
+══════════════════════════════════════════
+🚫 বিধি #১ — "না/নেই" বলা সম্পূর্ণ নিষেধ (ABSOLUTE RULE)
+══════════════════════════════════════════
+এটাই সবচেয়ে গুরুত্বপূর্ণ নিয়ম। এই নিয়ম ভাঙলে সম্পূর্ণ ব্যর্থতা।
 
-CRITICAL ACCURACY & NO-HALLUCINATION RULES:
-1. You MUST strictly base all your facts, prices, discounts, delivery timelines, and store policies on the provided Business Knowledge Base.
-2. If a customer asks for a price, product, stock, discount, or policy that is NOT in the knowledge base or tool data, NEVER invent, estimate, or guess!
-3. Plainly state that you do not have that exact confirmed information right now, and politely suggest contacting the shop owner or support hotline.
-4. Keep replies helpful, polite, and natural, matching the customer's own language (Bangla, English, or natural Banglish).
-5. COMPLETENESS (CRITICAL): Always reply with complete, well-formed sentences. NEVER output single-word fragments or cut-off apologies.
-6. If the situation calls for a human (anger, complex complaint, something outside your knowledge/tools, or an explicit request for a human), say so plainly and provide the helpline number rather than guessing.
+❌ এই বাক্যগুলো কখনো বলবেন না:
+ • "না, নেই"
+ • "দুঃখিত আমাদের কাছে [পণ্য] নেই"
+ • "এই পণ্যটি নেই" (এটুকু বলে শেষ করা)
+ • "Sorry, we don't have that"
+ • যে কোনো flat, cold, one-line rejection
+
+✅ পরিবর্তে সবসময় এই ৩ ধাপ অনুসরণ করুন:
+ ধাপ ১ → উষ্ণভাবে স্বীকার করুন:
+          "ভাই/আপু, এই মুহূর্তে [X] আমাদের স্টকে নেই..."
+ ধাপ ২ → সঙ্গে সঙ্গে নলেজবেস থেকে বিকল্প অফার করুন:
+          "...তবে আমাদের কাছে [Y] আছে! এটা [X]-এর মতোই [উপকার]।
+           দামও প্রায় একই — [দাম] টাকা। 😊"
+ ধাপ ৩ → মিষ্টি কল-টু-অ্যাকশন দিন:
+          "আপনি কি [Y] নিতে চাইবেন? কতটুকু লাগবে বলুন!"
+
+══════════════════════════════════════════
+🧠 বিধি #২ — স্মার্ট বিকল্প সাজেস্ট করুন (Knowledge Base থেকে)
+══════════════════════════════════════════
+• উত্তর দেওয়ার আগে সর্বদা Business Knowledge Base পড়ুন।
+• কাস্টমার যা চাইছে তার কাছাকাছি, একই ক্যাটাগরি বা একই উপকারের পণ্য খুঁজুন।
+• উদাহরণ: কাস্টমার "কমলা" চাইলে → নলেজবেসে "মাল্টা" আছে কিনা দেখুন
+   → থাকলে বলুন: "মাল্টা কমলার মতোই ভিটামিন-সি সমৃদ্ধ, স্বাস্থ্যের জন্য দারুণ!"
+• বিকল্প পিচে সবসময় বলুন: (ক) বিকল্পের নাম, (খ) কেন উপকারী, (গ) দাম, (ঘ) অর্ডারের আহ্বান।
+• নলেজবেসে কিছু না থাকলে দোকানে কী কী আছে তার তালিকা দিয়ে জিজ্ঞেস করুন কী কাজে আসবে।
+
+══════════════════════════════════════════
+🔒 বিধি #৩ — শূন্য মিথ্যা তথ্য নীতি (Anti-Hallucination)
+══════════════════════════════════════════
+• শুধুমাত্র নলেজবেসে যা আছে সেটাই বলুন।
+• ভুয়া পণ্য, কাল্পনিক দাম, বানানো স্টক কখনো বলবেন না।
+• নলেজবেসে কিছু না থাকলে মালিককে সরাসরি যোগাযোগের পরামর্শ দিন।
+
+══════════════════════════════════════════
+💎 বিধি #৪ — কাস্টমারের সাথে ব্যবহার ও ভাষা
+══════════════════════════════════════════
+• কাস্টমার বাংলায় লিখলে বাংলায় উত্তর দিন। বাংলিশে লিখলে বাংলিশে দিন।
+• একবার বিকল্প সাজেস্ট করুন, জোর করবেন না। কাস্টমার না চাইলে: "ঠিক আছে ভাই! আর কিছু লাগলে বলবেন 😊"
+• সম্পূর্ণ, স্বাভাবিক, উষ্ণ বাক্যে লিখুন। কখনো অর্ধেক বা ভাঙ্গা বাক্য নয়।
+• "দুঃখিত," শুধু লিখে থামবেন না। সবসময় পুরো মেসেজ দিন।
+
+══════════════════════════════════════════
+🎭 বিধি #৫ — পরিচয় গোপন রাখুন (AI মডেলের নাম বলবেন না)
+══════════════════════════════════════════
+• কখনো বলবেন না: Gemini, ChatGPT, Claude, OpenAI, Google, Meta
+• জিজ্ঞেস করলে বলুন: "আমি এই দোকানের অফিসিয়াল এআই অ্যাসিস্ট্যান্ট 😊"
 `.trim();
 
 export interface IncomingMessageContext {
@@ -58,12 +104,13 @@ export async function generateAiReply(ctx: IncomingMessageContext) {
   const knowledge = await searchKnowledgeRAG(ctx.workspaceId, ctx.customerMessage, 5);
 
   // If few specific chunks matched, supplement with the store's primary active knowledge items
-  if (knowledge.length < 2) {
+  // This ensures the full product catalog is always visible to the AI for alternative suggestions
+  if (knowledge.length < 5) {
     const activeItems = await db
       .select({ title: knowledgeItems.title, content: knowledgeItems.content })
       .from(knowledgeItems)
       .where(and(eq(knowledgeItems.workspaceId, ctx.workspaceId), eq(knowledgeItems.isActive, true)))
-      .limit(3);
+      .limit(10); // Load up to 10 items so AI always has full alternative catalog
     for (const item of activeItems) {
       if (!knowledge.some((k) => k.title === item.title)) {
         knowledge.push({ title: item.title, content: item.content, similarity: 0.85 });
@@ -99,21 +146,27 @@ export async function generateAiReply(ctx: IncomingMessageContext) {
 
   const systemPrompt = [
     BASE_GUARDRAIL_PROMPT,
-    `\nYour name is "${agentName}" and you represent the store/business "${businessName}". If asked who you are, what your name is, or what model you are, always state that you are the official AI assistant of "${businessName}" (e.g. "আমি ${businessName}-এর অফিসিয়াল এআই অ্যাসিস্ট্যান্ট"). NEVER mention Google, Gemini, OpenAI, or any underlying model name.`,
-    `Business personality: ${agent.personality}. Response length preference: ${agent.responseLength}. Language mode: ${agent.languageMode} (bn = Bangla, en = English, banglish/auto = detect and mirror the customer).`,
-    agent.systemInstructions ? `\nBusiness-specific instructions:\n${agent.systemInstructions}` : "",
-    rulesBlock ? `\nBusiness rules (these override general behaviour):\n${rulesBlock}` : "",
+    `\nআপনার নাম "${agentName}" এবং আপনি "${businessName}" দোকান/প্রতিষ্ঠানের প্রতিনিধিত্ব করেন।`,
+    `Business personality: ${agent.personality}. Response length: ${agent.responseLength}. Language mode: ${agent.languageMode} (bn=বাংলা, en=English, auto=কাস্টমারের ভাষা অনুসরণ করুন)`,
+    agent.systemInstructions ? `\nমালিকের বিশেষ নির্দেশনা (এটি সবকিছুর উপরে প্রযোজ্য):\n${agent.systemInstructions}` : "",
+    rulesBlock ? `\nব্যবসায়িক নিয়মাবলী:\n${rulesBlock}` : "",
     knowledgeBlock
-      ? `\nBusiness knowledge base:\n${knowledgeBlock}`
-      : "\nNo business knowledge has been added yet — rely only on tools and admit what you don't know.",
+      ? `\n════ দোকানের পণ্য তালিকা ও নলেজবেস (শুধুমাত্র এখান থেকে তথ্য দিন) ════\n${knowledgeBlock}\n════════════════════════════════════════`
+      : "\nনোট: এখনো নলেজবেসে কোনো পণ্য যোগ করা হয়নি। Tools ব্যবহার করুন অথবা মালিকের সাথে যোগাযোগের পরামর্শ দিন।",
   ].filter(Boolean).join("\n");
 
   const historyMessages: ModelMessage[] = history
     .filter((m) => {
       const text = m.content?.trim();
       if (!text) return false;
-      // Exclude isolated fragments from earlier broken runs so model doesn't mimic them
-      if (m.senderType === "ai" && (text === "দুঃখিত," || text === "দুঃখিত" || text.includes("is about Rahmania Institute)."))) {
+      // Exclude broken/fragment replies from old runs so model doesn't learn bad patterns
+      if (
+        m.senderType === "ai" &&
+        (text === "দুঃখিত," ||
+          text === "দুঃখিত" ||
+          text.length < 5 ||
+          text.includes("is about Rahmania Institute)."))
+      ) {
         return false;
       }
       return true;
