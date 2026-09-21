@@ -71,7 +71,7 @@ export default function DeviceStatusBar({ devices }: Props) {
         </h3>
         <div className="flex items-center gap-2">
           <a
-            href="/api/voice/download-apk"
+            href="/downloads/omnichat-gateway.apk"
             download="omnichat-gateway.apk"
             className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 shadow-xs"
             title="Download Android Gateway Companion APK"
@@ -303,15 +303,15 @@ export default function DeviceStatusBar({ devices }: Props) {
                 </div>
 
                 {/* Download APK & Permissions Guide */}
-                <div className="p-3.5 rounded-xl border border-blue-100 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/30 text-xs space-y-2">
+                <div className="p-3.5 rounded-xl border border-blue-100 dark:border-blue-900/50 bg-blue-50/60 dark:bg-blue-950/30 text-xs space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-blue-900 dark:text-blue-300">📱 ফোনে ৩টি পারমিশন Allow করুন:</span>
                     <a
-                      href="/api/voice/download-apk"
+                      href="/downloads/omnichat-gateway.apk"
                       download="omnichat-gateway.apk"
-                      className="text-[11px] underline text-blue-600 dark:text-blue-400 font-semibold"
+                      className="inline-flex items-center gap-1 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white font-medium px-2.5 py-1 rounded-md transition-colors"
                     >
-                      📥 Download APK
+                      <span>📥</span> Download APK (9.2 MB)
                     </a>
                   </div>
                   <ul className="text-[11px] text-blue-800 dark:text-blue-300/90 space-y-1 list-disc list-inside">
@@ -320,7 +320,7 @@ export default function DeviceStatusBar({ devices }: Props) {
                     <li><strong>Ignore Battery Optimization:</strong> ফোন লক থাকলেও কল যাতে সচল থাকে।</li>
                   </ul>
                   <p className="text-[10px] text-neutral-500 dark:text-neutral-400 pt-1 border-t border-blue-100 dark:border-blue-900/40">
-                    💡 কোনো অ্যাপ ছাড়া চালাতে চাইলে ফোনের ক্রোম ব্রাউজারে <strong>http://10.47.110.41:3000/voice</strong> ওপেন করে সরাসরি কল চালাতে পারেন।
+                    💡 কোনো অ্যাপ ছাড়া চালাতে চাইলে ফোনের ক্রোম ব্রাউজারে সরাসরি <strong>/voice</strong> পেইজে এসে লাইভ কল করতে পারেন।
                   </p>
                 </div>
 
