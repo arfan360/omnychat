@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="50%" stop-color="#1e1b4b" />
+      <stop offset="100%" stop-color="#064e3b" />
+    </linearGradient>
+    <linearGradient id="bubble" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#06b6d4" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="128" fill="url(#grad)" />
+  <g transform="translate(106, 116)">
+    <path d="M150 0 C67.157 0 0 62.68 0 140 C0 184.28 22.12 223.75 56.63 249.25 L38.2 304.5 C36.1 310.8 42.4 316.5 48.5 313.8 L114.6 284.4 C126.1 287.4 138 289 150 289 C232.843 289 300 226.32 300 140 C300 62.68 232.843 0 150 0 Z" fill="url(#bubble)" />
+    <circle cx="85" cy="140" r="18" fill="#ffffff" />
+    <circle cx="150" cy="140" r="18" fill="#ffffff" />
+    <circle cx="215" cy="140" r="18" fill="#ffffff" />
+  </g>
+</svg>

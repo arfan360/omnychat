@@ -3,8 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const showGuide = searchParams.get("guide") === "true";
   const apkPath = path.join(process.cwd(), "public", "downloads", "omnichat-gateway.apk");
 
+  // 1. If local APK file is built and placed in public/downloads, stream directly
   if (fs.existsSync(apkPath)) {
     const fileBuffer = fs.readFileSync(apkPath);
     return new NextResponse(fileBuffer, {
@@ -16,11 +19,15 @@ export async function GET(request: Request) {
     });
   }
 
-  const acceptHeader = request.headers.get("accept") || "";
-  const isHtml = acceptHeader.includes("text/html");
+  // 2. Direct 1-click APK download link from GitHub automated cloud releases
+  const cloudReleaseApkUrl =
+    "https://github.com/jahanbushra978/chat-of-father/releases/download/latest-apk/omnichat-gateway.apk";
 
-  if (isHtml) {
-    const html = `<!DOCTYPE html>
+  if (!showGuide) {
+    return NextResponse.redirect(cloudReleaseApkUrl, { status: 302 });
+  }
+
+  const html = `<!DOCTYPE html>
 <html lang="bn">
 <head>
   <meta charset="UTF-8">
@@ -30,7 +37,7 @@ export async function GET(request: Request) {
     * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
     body { background: #0a0a0c; color: #f3f4f6; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
     .card { background: #16161a; border: 1px solid #27272a; border-radius: 20px; max-width: 520px; width: 100%; padding: 28px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); }
-    .badge { display: inline-flex; align-items: center; gap: 6px; background: #064e3b; color: #34d399; font-size: 12px; font-weight: 600; padding: 4px 12px; rounded-pill: 9999px; border-radius: 9999px; margin-bottom: 16px; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; background: #064e3b; color: #34d399; font-size: 12px; font-weight: 600; padding: 4px 12px; border-radius: 9999px; margin-bottom: 16px; }
     h1 { font-size: 22px; font-weight: 700; margin-bottom: 8px; color: #ffffff; }
     p { font-size: 14px; color: #9ca3af; line-height: 1.6; margin-bottom: 18px; }
     .box { background: #1f1f23; border: 1px solid #3f3f46; border-radius: 12px; padding: 16px; margin-bottom: 20px; }
@@ -67,13 +74,10 @@ export async function GET(request: Request) {
     </div>
 
     <div class="box">
-      <h2>🛠️ অ্যান্ড্রয়েড APK বিল্ড করার নিয়ম:</h2>
-      <ol>
-        <li>আপনার পিসিতে <strong>Android Studio</strong> ওপেন করুন।</li>
-        <li><code>Open Project</code> দিয়ে <code>omnichat/android</code> ফোল্ডারটি ওপেন করুন।</li>
-        <li>মেনুবার থেকে <strong>Build ➔ Build Bundle(s) / APK(s) ➔ Build APK(s)</strong> চাপুন।</li>
-        <li>তৈরি হওয়া APK ফাইলটি ফোনে ইনস্টল করলেই ফোনের সিম দিয়ে অটোমেটিক এআই কলিং চালু হয়ে যাবে!</li>
-      </ol>
+      <h2>🛠️ অ্যান্ড্রয়েড APK সরাসরি ডাউনলোড:</h2>
+      <a href="${cloudReleaseApkUrl}" class="btn btn-secondary" style="margin-bottom: 8px;">
+        <span>📥</span> <span>সরাসরি APK ডাউনলোড করুন</span>
+      </a>
     </div>
 
     <a href="/dashboard" class="btn btn-secondary">
@@ -87,21 +91,8 @@ export async function GET(request: Request) {
 </body>
 </html>`;
 
-    return new NextResponse(html, {
-      status: 200,
-      headers: { "Content-Type": "text/html; charset=utf-8" },
-    });
-  }
-
-  // If client expects JSON:
-  return NextResponse.json(
-    {
-      status: "source_ready",
-      message:
-        "The native Android companion source code is located at /android. Open it in Android Studio and click Build -> Build APK to generate the production APK.",
-      projectPath: "omnichat/android",
-    },
-    { status: 200 }
-  );
+  return new NextResponse(html, {
+    status: 200,
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+  });
 }
-

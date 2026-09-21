@@ -9,6 +9,12 @@ import { Providers } from "./providers";
 export const metadata: Metadata = {
   title: "Omnichat — Omnichannel AI Chatbot Platform",
   description: "One inbox. All channels. One AI. Complete control.",
+  manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Omnichat",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
