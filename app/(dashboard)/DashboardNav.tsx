@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useLocale } from "@/app/providers";
 import { ThemeLocaleToggle } from "./ThemeLocaleToggle";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
@@ -69,12 +69,55 @@ export function DesktopSidebar() {
   );
 }
 
+function InstallAppButton() {
+  const [promptEvent, setPromptEvent] = useState<any>(null);
+  const [installed, setInstalled] = useState(false);
+
+  useEffect(() => {
+    const handler = (e: any) => {
+      e.preventDefault();
+      setPromptEvent(e);
+    };
+    window.addEventListener("beforeinstallprompt", handler);
+    window.addEventListener("appinstalled", () => setInstalled(true));
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handler);
+    };
+  }, []);
+
+  if (installed) return null;
+
+  async function handleInstall() {
+    if (promptEvent) {
+      promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
+      if (choice?.outcome === "accepted") setInstalled(true);
+    } else {
+      alert("ফোনে অ্যাপটি হোম স্ক্রিনে আনতে: Chrome ব্রাউজারের ৩ ডট মেনু (⋮) থেকে 'Install app' বা 'Add to Home screen' চাপুন।");
+    }
+  }
+
+  return (
+    <button
+      onClick={handleInstall}
+      className="text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-2 py-1 rounded-md flex items-center gap-1 transition shadow-xs cursor-pointer"
+      title="Install Omnichat App on Phone"
+    >
+      <span>📱</span>
+      <span>Install App</span>
+    </button>
+  );
+}
+
 export function MobileHeader() {
   return (
     <header className="md:hidden flex flex-col border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-4 py-2.5 gap-2">
       <div className="flex items-center justify-between">
         <span className="text-base font-bold text-neutral-900 dark:text-neutral-100">Omnichat</span>
-        <ThemeLocaleToggle compact />
+        <div className="flex items-center gap-1.5">
+          <InstallAppButton />
+          <ThemeLocaleToggle compact />
+        </div>
       </div>
       <div className="w-full">
         <WorkspaceSwitcher />
