@@ -1,0 +1,134 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSession } from "@/lib/auth/session";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
+import { db } from "@/db";
+import { conversations, messages, channels, contacts } from "@/db/schema.channels";
+import { eq, and, asc } from "drizzle-orm";
+import { z } from "zod";
+
+const SendMessageSchema = z.object({
+  conversationId: z.string().uuid(),
+  content: z.string().min(1).max(4000),
+});
+
+/**
+ * GET /api/inbox/messages?conversationId=...
+ * Retrieves full chronological message history for a conversation.
+ */
+export async function GET(request: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const workspaceId = context.activeWorkspace.id;
+
+  const { searchParams } = new URL(request.url);
+  const conversationId = searchParams.get("conversationId");
+  if (!conversationId) {
+    return NextResponse.json({ error: "Missing conversationId" }, { status: 400 });
+  }
+
+  // Tenant check
+  const [conv] = await db
+    .select({
+      id: conversations.id,
+      mode: conversations.mode,
+      status: conversations.status,
+      contactName: contacts.displayName,
+      contactExternalId: contacts.externalContactId,
+      channelType: channels.channelType,
+      channelDisplayName: channels.displayName,
+    })
+    .from(conversations)
+    .innerJoin(channels, eq(conversations.channelId, channels.id))
+    .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+    .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)))
+    .limit(1);
+
+  if (!conv) {
+    return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+  }
+
+  const rows = await db
+    .select({
+      id: messages.id,
+      senderType: messages.senderType,
+      content: messages.content,
+      deliveryStatus: messages.deliveryStatus,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .where(eq(messages.conversationId, conversationId))
+    .orderBy(asc(messages.createdAt))
+    .limit(100);
+
+  return NextResponse.json({
+    conversation: conv,
+    messages: rows,
+  });
+}
+
+/**
+ * POST /api/inbox/messages
+ * Sends a human agent message into a conversation.
+ */
+export async function POST(request: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const context = await getActiveWorkspaceContext(session.userId);
+  if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+  const workspaceId = context.activeWorkspace.id;
+
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin", "agent"]);
+
+  const body = await request.json().catch(() => ({}));
+  const parsed = SendMessageSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid message payload", details: parsed.error }, { status: 400 });
+  }
+
+  const { conversationId, content } = parsed.data;
+
+  // Validate conversation belongs to this workspace
+  const [conv] = await db
+    .select({
+      id: conversations.id,
+      channelId: conversations.channelId,
+      contactId: conversations.contactId,
+      channelType: channels.channelType,
+      externalAccountId: channels.externalAccountId,
+    })
+    .from(conversations)
+    .innerJoin(channels, eq(conversations.channelId, channels.id))
+    .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)))
+    .limit(1);
+
+  if (!conv) {
+    return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+  }
+
+  // Insert human message
+  const [newMsg] = await db
+    .insert(messages)
+    .values({
+      workspaceId,
+      conversationId,
+      senderType: "human",
+      content: content.trim(),
+      deliveryStatus: "delivered",
+    })
+    .returning();
+
+  // Update conversation lastMessageAt and switch mode to human if agent manually replied
+  await db
+    .update(conversations)
+    .set({
+      lastMessageAt: new Date(),
+      mode: "human",
+    })
+    .where(eq(conversations.id, conversationId));
+
+  return NextResponse.json({ ok: true, message: newMsg });
+}

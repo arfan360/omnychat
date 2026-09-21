@@ -1,0 +1,133 @@
+import { NextRequest, NextResponse } from "next/server";
+import { verifyFacebookSignature, verifySubscriptionChallenge } from "@/lib/facebook/webhook-verify";
+import { resolveWorkspaceByExternalChannelId } from "@/lib/auth/tenant";
+import { db } from "@/db";
+import { contacts, conversations, messages } from "@/db/schema.channels";
+import { aiAgents } from "@/db/schema.ai";
+import { and, eq } from "drizzle-orm";
+import { enqueueMessageProcessing } from "@/lib/queue/events";
+
+/**
+ * Instagram Messaging webhook. Lives inside the same Meta App as
+ * Messenger/WhatsApp once an Instagram professional account is linked to
+ * a Facebook Page, and reuses the identical HMAC-SHA256 signature scheme
+ * and `FACEBOOK_APP_SECRET` / `FACEBOOK_WEBHOOK_VERIFY_TOKEN` env vars.
+ * Register this route's URL (…/api/webhooks/instagram) as the Instagram
+ * product's webhook in the Meta App dashboard, separately from Messenger.
+ *
+ * Payload shape mirrors Messenger's (`entry[].messaging[]` with
+ * `sender.id` as the Instagram-Scoped User ID / IGSID and
+ * `message.text`), which is why this route is structurally almost
+ * identical to the Facebook one — Meta deliberately kept the two
+ * consistent for apps that handle both.
+ */
+export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const challenge = verifySubscriptionChallenge(
+    searchParams.get("hub.mode"),
+    searchParams.get("hub.verify_token"),
+    searchParams.get("hub.challenge")
+  );
+  if (challenge) return new NextResponse(challenge, { status: 200 });
+  return new NextResponse("Verification failed", { status: 403 });
+}
+
+export async function POST(request: NextRequest) {
+  const rawBody = await request.text();
+  const signature = request.headers.get("x-hub-signature-256");
+
+  let signatureValid = false;
+  try {
+    signatureValid = verifyFacebookSignature(rawBody, signature);
+  } catch (err) {
+    console.error("Instagram webhook config error:", err);
+    return NextResponse.json({ error: "Webhook not configured" }, { status: 503 });
+  }
+  if (!signatureValid) {
+    return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
+  }
+
+  const payload = JSON.parse(rawBody);
+
+  for (const entry of payload.entry ?? []) {
+    const igAccountId: string = entry.id; // Instagram-scoped Page/Account ID
+
+    let channel;
+    try {
+      channel = await resolveWorkspaceByExternalChannelId("instagram", igAccountId);
+    } catch {
+      continue; // Unknown IG account: acknowledge overall, skip this entry.
+    }
+    if (channel.status !== "connected") continue;
+
+    for (const messagingEvent of entry.messaging ?? []) {
+      const senderIgsid: string = messagingEvent.sender?.id;
+      const text: string | undefined = messagingEvent.message?.text;
+      if (!senderIgsid || !text) continue;
+
+      const [contact] = await db
+        .insert(contacts)
+        .values({ workspaceId: channel.workspaceId, channelId: channel.id, externalContactId: senderIgsid })
+        .onConflictDoUpdate({
+          target: [contacts.workspaceId, contacts.channelId, contacts.externalContactId],
+          set: { externalContactId: senderIgsid },
+        })
+        .returning({ id: contacts.id });
+      if (!contact) continue;
+
+      const [existing] = await db
+        .select({ id: conversations.id, mode: conversations.mode })
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.workspaceId, channel.workspaceId),
+            eq(conversations.channelId, channel.id),
+            eq(conversations.contactId, contact.id),
+            eq(conversations.status, "open")
+          )
+        )
+        .limit(1);
+
+      let conversationId = existing?.id;
+      let mode = existing?.mode ?? "ai";
+
+      if (!conversationId) {
+        const [created] = await db
+          .insert(conversations)
+          .values({ workspaceId: channel.workspaceId, channelId: channel.id, contactId: contact.id })
+          .returning({ id: conversations.id, mode: conversations.mode });
+        conversationId = created?.id;
+        mode = created?.mode ?? "ai";
+      }
+      if (!conversationId) continue;
+
+      await db.insert(messages).values({
+        workspaceId: channel.workspaceId,
+        conversationId,
+        senderType: "customer",
+        content: text,
+        externalMessageId: messagingEvent.message?.mid ?? null,
+      });
+
+      await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
+
+      if (!channel.aiReplyEnabled || mode === "human" || mode === "paused") continue;
+
+      const [agent] = await db
+        .select({ id: aiAgents.id })
+        .from(aiAgents)
+        .where(and(eq(aiAgents.workspaceId, channel.workspaceId), eq(aiAgents.isActive, true)))
+        .limit(1);
+      if (!agent) continue;
+
+      await enqueueMessageProcessing({
+        workspaceId: channel.workspaceId,
+        conversationId,
+        agentId: agent.id,
+        customerMessage: text,
+      });
+    }
+  }
+
+  return NextResponse.json({ received: true });
+}

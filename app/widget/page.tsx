@@ -1,0 +1,225 @@
+"use client";
+
+import { useState, useRef, useEffect, use } from "react";
+
+interface Message {
+  id: string;
+  sender: "customer" | "ai";
+  text: string;
+  timestamp: string;
+}
+
+export default function WidgetPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ workspaceId?: string }>;
+}) {
+  const resolvedParams = use(searchParams);
+  const workspaceId = resolvedParams.workspaceId;
+
+  const [messages, setMessages] = useState<Message[]>([
+    {
+      id: "init",
+      sender: "ai",
+      text: "আসসালামু আলাইকুম! আমি আপনার কীভাবে সহায়তা করতে পারি?",
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    },
+  ]);
+  const [inputText, setInputText] = useState("");
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages]);
+
+  const handleSend = async (textToSend?: string) => {
+    const text = textToSend || inputText;
+    if (!text.trim() || !workspaceId) return;
+
+    const userMsg: Message = {
+      id: String(Date.now()),
+      sender: "customer",
+      text: text.trim(),
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+    setInputText("");
+    setSending(true);
+
+    try {
+      const res = await fetch("/api/widget/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId,
+          message: userMsg.text,
+          conversationId: conversationId || undefined,
+        }),
+      });
+
+      const data = await res.json();
+      if (res.ok && data.reply) {
+        if (data.conversationId) setConversationId(data.conversationId);
+        const aiMsg: Message = {
+          id: String(Date.now() + 1),
+          sender: "ai",
+          text: data.reply,
+          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        };
+        setMessages((prev) => [...prev, aiMsg]);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const toggleMic = () => {
+    if (typeof window === "undefined") return;
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      alert("আপনার ব্রাউজারে স্পিচ রিকগনিশন সাপোর্ট নেই।");
+      return;
+    }
+
+    if (isListening) {
+      setIsListening(false);
+      return;
+    }
+
+    try {
+      const rec = new SpeechRecognition();
+      rec.lang = "bn-BD";
+      rec.continuous = false;
+      rec.interimResults = false;
+
+      rec.onstart = () => setIsListening(true);
+      rec.onend = () => setIsListening(false);
+      rec.onerror = () => setIsListening(false);
+      rec.onresult = (e: any) => {
+        const transcript = e.results[0][0].transcript;
+        if (transcript) {
+          handleSend(transcript);
+        }
+      };
+
+      rec.start();
+    } catch {
+      setIsListening(false);
+    }
+  };
+
+  if (!workspaceId) {
+    return (
+      <div className="flex h-screen items-center justify-center p-4 bg-neutral-50 text-neutral-500 text-xs text-center">
+        Workspace ID প্রদান করা হয়নি।
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-screen bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl overflow-hidden font-sans">
+      {/* Header */}
+      <div className="px-4 py-3 bg-blue-600 text-white flex items-center justify-between shadow-xs">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center text-sm font-bold">
+            🤖
+          </div>
+          <div>
+            <h3 className="text-xs font-bold leading-tight">AI Assistant</h3>
+            <span className="text-[10px] text-blue-100 flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+              অনলাইন (২৪/৭)
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Messages */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-neutral-50/50 dark:bg-neutral-950/40">
+        {messages.map((msg) => (
+          <div
+            key={msg.id}
+            className={`flex ${msg.sender === "customer" ? "justify-end" : "justify-start"}`}
+          >
+            <div
+              className={`max-w-[82%] px-3.5 py-2 rounded-2xl text-xs leading-relaxed ${
+                msg.sender === "customer"
+                  ? "bg-blue-600 text-white rounded-br-xs"
+                  : "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 border border-neutral-200/80 dark:border-neutral-700/80 rounded-bl-xs shadow-2xs"
+              }`}
+            >
+              <p>{msg.text}</p>
+              <span
+                className={`text-[9px] block text-right mt-1 ${
+                  msg.sender === "customer" ? "text-blue-200" : "text-neutral-400"
+                }`}
+              >
+                {msg.timestamp}
+              </span>
+            </div>
+          </div>
+        ))}
+        {sending && (
+          <div className="flex justify-start">
+            <div className="px-3.5 py-2 rounded-2xl bg-white dark:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700/80 text-xs text-neutral-400 animate-pulse">
+              AI টাইপ করছে...
+            </div>
+          </div>
+        )}
+        <div ref={messagesEndRef} />
+      </div>
+
+      {/* Input Box */}
+      <div className="p-2.5 bg-white dark:bg-neutral-900 border-t border-neutral-100 dark:border-neutral-800">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSend();
+          }}
+          className="flex items-center gap-1.5"
+        >
+          <input
+            type="text"
+            placeholder="আপনার প্রশ্ন লিখুন..."
+            value={inputText}
+            onChange={(e) => setInputText(e.target.value)}
+            className="flex-1 px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+          />
+
+          <button
+            type="button"
+            onClick={toggleMic}
+            className={`p-2 rounded-xl text-xs transition cursor-pointer ${
+              isListening
+                ? "bg-red-500 text-white animate-pulse"
+                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200"
+            }`}
+            title="মুখে বলে প্রশ্ন করুন"
+          >
+            🎙️
+          </button>
+
+          <button
+            type="submit"
+            disabled={!inputText.trim() || sending}
+            className="p-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition shadow-xs"
+          >
+            পাঠান
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

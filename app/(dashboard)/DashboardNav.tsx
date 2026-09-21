@@ -1,0 +1,104 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useLocale } from "@/app/providers";
+import { ThemeLocaleToggle } from "./ThemeLocaleToggle";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import type { DictionaryKey } from "@/lib/i18n/dictionary";
+
+const NAV_ITEMS: Array<{ href: string; labelKey: DictionaryKey; icon: string }> = [
+  { href: "/dashboard", labelKey: "nav_dashboard", icon: "🏠" },
+  { href: "/inbox", labelKey: "nav_inbox", icon: "💬" },
+  { href: "/agents", labelKey: "nav_agents", icon: "🤖" },
+  { href: "/voice", labelKey: "nav_voice", icon: "🎙️" },
+  { href: "/broadcast", labelKey: "nav_broadcast", icon: "📢" },
+  { href: "/phone-numbers", labelKey: "nav_phone_numbers", icon: "☎️" },
+  { href: "/channels", labelKey: "nav_channels", icon: "🔌" },
+  { href: "/connected-apps", labelKey: "nav_connected_apps", icon: "🧩" },
+  { href: "/knowledge", labelKey: "nav_knowledge", icon: "📚" },
+  { href: "/analytics", labelKey: "nav_analytics", icon: "📊" },
+  { href: "/approvals", labelKey: "nav_approvals", icon: "✅" },
+  { href: "/activity", labelKey: "nav_activity", icon: "🧾" },
+  { href: "/settings", labelKey: "nav_settings", icon: "⚙️" },
+];
+
+export function DesktopSidebar() {
+  const { t } = useLocale();
+  const pathname = usePathname();
+
+  return (
+    <aside className="hidden md:flex md:w-60 md:flex-col border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-4 py-5 space-y-4">
+      <div className="flex items-center justify-between px-1">
+        <span className="text-lg font-bold text-neutral-900 dark:text-neutral-100 tracking-tight">Omnichat</span>
+      </div>
+
+      {/* Multi-Tenant Workspace Selector */}
+      <div className="px-1">
+        <WorkspaceSwitcher />
+      </div>
+
+      <div className="px-1"><ThemeLocaleToggle /></div>
+
+      <nav className="flex-1 space-y-1 overflow-y-auto pr-1">
+        {NAV_ITEMS.map((item) => {
+          const active = pathname?.startsWith(item.href);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
+                active
+                  ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900 font-medium"
+                  : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              }`}
+            >
+              <span aria-hidden>{item.icon}</span>
+              {t(item.labelKey)}
+            </Link>
+          );
+        })}
+      </nav>
+    </aside>
+  );
+}
+
+export function MobileHeader() {
+  return (
+    <header className="md:hidden flex flex-col border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-4 py-2.5 gap-2">
+      <div className="flex items-center justify-between">
+        <span className="text-base font-bold text-neutral-900 dark:text-neutral-100">Omnichat</span>
+        <ThemeLocaleToggle compact />
+      </div>
+      <div className="w-full">
+        <WorkspaceSwitcher />
+      </div>
+    </header>
+  );
+}
+
+export function MobileBottomNav() {
+  const { t } = useLocale();
+  const pathname = usePathname();
+  const primaryItems = NAV_ITEMS.slice(0, 5); // Inbox->Conversation->Reply is the priority mobile flow (Dashboard, Inbox, Agents, Voice, Phone Numbers)
+
+  return (
+    <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white/95 dark:bg-neutral-900/95 backdrop-blur border-t border-neutral-200 dark:border-neutral-800 flex justify-around py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
+      {primaryItems.map((item) => {
+        const active = pathname?.startsWith(item.href);
+        return (
+          <Link
+            key={item.href}
+            href={item.href}
+            className={`flex flex-col items-center gap-0.5 text-[10px] px-2 py-1 rounded-lg min-w-[56px] ${
+              active ? "text-neutral-900 dark:text-neutral-50" : "text-neutral-500 dark:text-neutral-500"
+            }`}
+          >
+            <span className={`text-lg leading-none ${active ? "scale-110" : ""}`} aria-hidden>{item.icon}</span>
+            <span className="leading-none">{t(item.labelKey)}</span>
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}

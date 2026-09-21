@@ -1,0 +1,134 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/db";
+import { channels, contacts, conversations, messages } from "@/db/schema.channels";
+import { aiAgents } from "@/db/schema.ai";
+import { and, eq } from "drizzle-orm";
+import { getTelegramCredentials } from "@/lib/telegram/client";
+import { verifyTelegramSecretToken } from "@/lib/telegram/webhook-verify";
+import { enqueueMessageProcessing } from "@/lib/queue/events";
+
+/**
+ * Telegram webhook, one URL per channel (…/api/webhooks/telegram/{channelId}).
+ * Unlike Meta's webhooks (one shared app-level signature for every
+ * connected Page/number), Telegram bots each have their own token and
+ * there's no equivalent "app secret" to resolve tenant from a shared
+ * payload shape — so tenant is resolved directly from the channel ID in
+ * the URL path, and the request is only trusted after the per-channel
+ * secret token (see lib/telegram/webhook-verify.ts) matches. A guessed
+ * or enumerated channelId with the wrong secret token is rejected before
+ * any data is read from the payload.
+ */
+export async function POST(request: NextRequest, { params }: { params: Promise<{ channelId: string }> }) {
+  const { channelId } = await params;
+
+  const [channel] = await db
+    .select({
+      id: channels.id,
+      workspaceId: channels.workspaceId,
+      status: channels.status,
+      aiReplyEnabled: channels.aiReplyEnabled,
+      channelType: channels.channelType,
+    })
+    .from(channels)
+    .where(and(eq(channels.id, channelId), eq(channels.channelType, "telegram")))
+    .limit(1);
+
+  if (!channel) {
+    return NextResponse.json({ error: "Unknown channel" }, { status: 404 });
+  }
+
+  let secretToken: string;
+  try {
+    ({ secretToken } = await getTelegramCredentials(channelId));
+  } catch {
+    return NextResponse.json({ error: "Channel not configured" }, { status: 503 });
+  }
+
+  const headerValue = request.headers.get("x-telegram-bot-api-secret-token");
+  if (!verifyTelegramSecretToken(headerValue, secretToken)) {
+    return NextResponse.json({ error: "Invalid secret token" }, { status: 401 });
+  }
+
+  if (channel.status !== "connected") {
+    return NextResponse.json({ received: true }); // acknowledge, do nothing
+  }
+
+  const update = await request.json();
+  const message = update.message;
+  const senderChatId: string | undefined = message?.chat?.id?.toString();
+  const text: string | undefined = message?.text;
+
+  if (!senderChatId || !text) {
+    return NextResponse.json({ received: true }); // non-text update (photo, sticker, etc.) — not handled yet
+  }
+
+  const [contact] = await db
+    .insert(contacts)
+    .values({
+      workspaceId: channel.workspaceId,
+      channelId: channel.id,
+      externalContactId: senderChatId,
+      displayName: [message.from?.first_name, message.from?.last_name].filter(Boolean).join(" ") || null,
+    })
+    .onConflictDoUpdate({
+      target: [contacts.workspaceId, contacts.channelId, contacts.externalContactId],
+      set: { externalContactId: senderChatId },
+    })
+    .returning({ id: contacts.id });
+  if (!contact) return NextResponse.json({ received: true });
+
+  const [existing] = await db
+    .select({ id: conversations.id, mode: conversations.mode })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.workspaceId, channel.workspaceId),
+        eq(conversations.channelId, channel.id),
+        eq(conversations.contactId, contact.id),
+        eq(conversations.status, "open")
+      )
+    )
+    .limit(1);
+
+  let conversationId = existing?.id;
+  let mode = existing?.mode ?? "ai";
+
+  if (!conversationId) {
+    const [created] = await db
+      .insert(conversations)
+      .values({ workspaceId: channel.workspaceId, channelId: channel.id, contactId: contact.id })
+      .returning({ id: conversations.id, mode: conversations.mode });
+    conversationId = created?.id;
+    mode = created?.mode ?? "ai";
+  }
+  if (!conversationId) return NextResponse.json({ received: true });
+
+  await db.insert(messages).values({
+    workspaceId: channel.workspaceId,
+    conversationId,
+    senderType: "customer",
+    content: text,
+    externalMessageId: message.message_id?.toString() ?? null,
+  });
+
+  await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
+
+  if (channel.aiReplyEnabled && mode !== "human" && mode !== "paused") {
+    const [agent] = await db
+      .select({ id: aiAgents.id })
+      .from(aiAgents)
+      .where(and(eq(aiAgents.workspaceId, channel.workspaceId), eq(aiAgents.isActive, true)))
+      .limit(1);
+
+    if (agent) {
+      await enqueueMessageProcessing({
+        workspaceId: channel.workspaceId,
+        conversationId,
+        agentId: agent.id,
+        customerMessage: text,
+      });
+    }
+  }
+
+  return NextResponse.json({ received: true });
+}
