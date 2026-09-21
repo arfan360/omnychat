@@ -20,7 +20,10 @@ import * as broadcastSchema from "./schema.broadcast";
  * live database. Schema correctness was checked via `drizzle-kit generate`
  * (see db/migrations) and TypeScript, not a live migration run.
  */
-const sql = neon(process.env.DATABASE_URL!);
+const connectionString =
+  process.env.DATABASE_URL ||
+  "postgresql://placeholder:placeholder@localhost:5432/placeholder";
+const sql = neon(connectionString);
 
 export const schema = {
   ...coreSchema,
