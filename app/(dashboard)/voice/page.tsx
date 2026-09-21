@@ -85,18 +85,34 @@ export default async function VoicePage() {
       startedAt: aiCalls.startedAt,
       durationSeconds: aiCalls.durationSeconds,
       contactName: contacts.displayName,
-      phoneNumber: contacts.externalContactId,
+      contactPhone: contacts.externalContactId,
+      scheduleCustomerName: aiCallSchedules.customerName,
+      schedulePhone: aiCallSchedules.phoneNumber,
     })
     .from(aiCalls)
     .leftJoin(contacts, eq(aiCalls.contactId, contacts.id))
+    .leftJoin(aiCallSchedules, eq(aiCalls.scheduleId, aiCallSchedules.id))
     .where(eq(aiCalls.workspaceId, workspaceId))
     .orderBy(desc(aiCalls.startedAt))
     .limit(30);
 
   const calls = rawCalls.map((c) => ({
-    ...c,
-    startedAt: c.startedAt.toISOString(),
+    id: c.id,
+    source: c.source,
     callingMode: (c.callingMode as "computer" | "android" | "both") ?? "computer",
+    deviceName: c.deviceName,
+    direction: c.direction,
+    status: c.status,
+    startedAt: c.startedAt.toISOString(),
+    durationSeconds: c.durationSeconds,
+    contactName:
+      c.scheduleCustomerName ||
+      c.contactName ||
+      (c.source === "browser" ? "ব্রাউজার টেস্ট ইউজার (মালিক)" : null),
+    phoneNumber:
+      c.schedulePhone ||
+      c.contactPhone ||
+      (c.source === "browser" ? "Browser Live Audio" : "Unknown Contact"),
   }));
 
   // 6. Business Phone Number / Caller ID

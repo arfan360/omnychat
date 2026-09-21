@@ -115,10 +115,13 @@ export default function RecentCallsList({ calls }: Props) {
   };
 
   const formatDuration = (seconds: number | null) => {
-    if (!seconds) return "00:00";
+    if (!seconds || seconds <= 0) return "০ সেকেন্ড (0s)";
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
-    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    if (mins > 0) {
+      return `${mins} মি. ${secs} সে. (${mins}m ${secs}s)`;
+    }
+    return `${secs} সেকেন্ড (${secs}s)`;
   };
 
   const getModeBadge = (mode: string) => {
@@ -186,48 +189,63 @@ export default function RecentCallsList({ calls }: Props) {
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400">
-                <th className="pb-2 font-medium">Customer / Target</th>
-                <th className="pb-2 font-medium">Mode</th>
-                <th className="pb-2 font-medium">Device</th>
-                <th className="pb-2 font-medium">Duration</th>
-                <th className="pb-2 font-medium">Status</th>
-                <th className="pb-2 font-medium">Date & Time</th>
-                <th className="pb-2 font-medium text-right">Actions</th>
+                <th className="pb-2 font-medium">মালিক / গ্রাহক ও ফোন নম্বর</th>
+                <th className="pb-2 font-medium">কলের সময় ও তারিখ</th>
+                <th className="pb-2 font-medium">কতক্ষণ কথা হয়েছে</th>
+                <th className="pb-2 font-medium">মোড ও ডিভাইস</th>
+                <th className="pb-2 font-medium">স্ট্যাটাস</th>
+                <th className="pb-2 font-medium text-right">কথোপকথন ও অ্যাকশন</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
               {calls.map((c) => (
                 <tr key={c.id} className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/30">
                   <td className="py-3 font-medium text-neutral-900 dark:text-neutral-100">
-                    <div>{c.phoneNumber || (c.source === "browser" ? "Browser Test Call" : "Unknown Contact")}</div>
-                    {c.contactName && (
-                      <div className="text-[11px] text-neutral-500 dark:text-neutral-400">{c.contactName}</div>
-                    )}
+                    <div className="flex items-center gap-1.5 font-bold text-sm text-neutral-900 dark:text-neutral-100">
+                      <span>👤</span>
+                      <span>{c.contactName || (c.source === "browser" ? "ব্রাউজার টেস্ট ইউজার" : "সাধারণ গ্রাহক")}</span>
+                    </div>
+                    <div className="text-xs text-neutral-600 dark:text-neutral-400 font-mono mt-0.5 flex items-center gap-1">
+                      <span>📞</span>
+                      <span>{c.phoneNumber || (c.source === "browser" ? "Browser Live Audio" : "Unknown Contact")}</span>
+                    </div>
                   </td>
-                  <td className="py-3">{getModeBadge(c.callingMode)}</td>
-                  <td className="py-3 text-neutral-600 dark:text-neutral-300">
-                    {c.deviceName || (c.source === "browser" ? "Computer Browser" : "Server")}
+                  <td className="py-3 text-neutral-600 dark:text-neutral-300 text-xs">
+                    <div className="font-semibold text-neutral-800 dark:text-neutral-200">
+                      {new Date(c.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: true })}
+                    </div>
+                    <div className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                      {new Date(c.startedAt).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })}
+                    </div>
                   </td>
-                  <td className="py-3 font-mono text-[11px] text-neutral-700 dark:text-neutral-300">
-                    {formatDuration(c.durationSeconds)}
+                  <td className="py-3 font-semibold text-xs text-emerald-600 dark:text-emerald-400">
+                    <div className="flex items-center gap-1">
+                      <span>⏱️</span>
+                      <span>{formatDuration(c.durationSeconds)}</span>
+                    </div>
+                  </td>
+                  <td className="py-3">
+                    <div>{getModeBadge(c.callingMode)}</div>
+                    <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                      {c.deviceName || (c.source === "browser" ? "কম্পিউটার মাইক" : "সিম গেটওয়ে")}
+                    </div>
                   </td>
                   <td className="py-3">{getStatusBadge(c.status)}</td>
-                  <td className="py-3 text-neutral-500 dark:text-neutral-400 text-[11px]">
-                    {new Date(c.startedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
-                  </td>
                   <td className="py-3 text-right">
                     <div className="flex items-center justify-end gap-2">
                       <button
                         onClick={() => openTranscript(c.id)}
-                        className="text-xs text-blue-600 hover:text-blue-700 dark:text-blue-400 font-medium underline cursor-pointer"
+                        className="text-xs bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-medium px-2.5 py-1.5 rounded-lg transition flex items-center gap-1 cursor-pointer"
+                        title="এই কলের সমস্ত কথা দেখুন"
                       >
-                        View Log
+                        <span>💬</span>
+                        <span>কথার রেকর্ড দেখুন</span>
                       </button>
                       <button
                         onClick={() => handleDeleteCall(c.id)}
                         disabled={deletingId === c.id}
                         title="এই কলটি মুছুন"
-                        className="text-xs text-neutral-400 hover:text-red-600 dark:hover:text-red-400 p-1 cursor-pointer transition"
+                        className="text-xs text-neutral-400 hover:text-red-600 dark:hover:text-red-400 p-1.5 cursor-pointer transition rounded-md hover:bg-neutral-100 dark:hover:bg-neutral-800"
                       >
                         {deletingId === c.id ? "⏳" : "🗑️"}
                       </button>
@@ -256,6 +274,40 @@ export default function RecentCallsList({ calls }: Props) {
                 ✕
               </button>
             </div>
+
+            {/* Caller Metadata Summary Card */}
+            {(() => {
+              const activeCall = calls.find((c) => c.id === selectedCallId);
+              if (!activeCall) return null;
+              return (
+                <div className="p-3 bg-neutral-50 dark:bg-neutral-800/60 rounded-xl border border-neutral-200 dark:border-neutral-700/60 grid grid-cols-2 gap-2 text-xs">
+                  <div>
+                    <span className="text-[10px] text-neutral-400 block">মালিক / গ্রাহক</span>
+                    <span className="font-semibold text-neutral-900 dark:text-neutral-100 flex items-center gap-1 truncate">
+                      👤 {activeCall.contactName || "সাধারণ গ্রাহক"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-neutral-400 block">ফোন নম্বর</span>
+                    <span className="font-semibold text-neutral-900 dark:text-neutral-100 font-mono flex items-center gap-1 truncate">
+                      📞 {activeCall.phoneNumber || "Unknown"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-neutral-400 block">কথোপকথনের দৈর্ঘ্য</span>
+                    <span className="font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                      ⏱️ {formatDuration(activeCall.durationSeconds)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-neutral-400 block">কলের সময় ও তারিখ</span>
+                    <span className="font-semibold text-neutral-700 dark:text-neutral-300">
+                      🕒 {new Date(activeCall.startedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 text-xs">
               {loadingTranscript ? (
