@@ -77,7 +77,8 @@ export default function LoginPage() {
                 router.push("/dashboard");
                 router.refresh();
               } else {
-                setError("Quick demo login failed");
+                const data = await res.json().catch(() => ({}));
+                setError(data.error ?? "Quick demo login failed");
               }
             } catch {
               setError("Network error during quick login");
