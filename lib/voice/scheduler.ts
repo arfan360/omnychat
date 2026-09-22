@@ -29,6 +29,7 @@ export interface DeviceLiveInfo {
   networkType: string | null;
   simInfo: string | null;
   lastHeartbeatAt: Date | null;
+  deviceToken: string | null;
 }
 
 /**
@@ -102,6 +103,7 @@ export async function getDevicesLiveStatus(workspaceId: string): Promise<DeviceL
       networkType: d.networkType,
       simInfo: d.simInfo,
       lastHeartbeatAt: d.lastHeartbeatAt ? new Date(d.lastHeartbeatAt) : null,
+      deviceToken: d.deviceToken,
     };
   });
 }

@@ -13,6 +13,7 @@ export interface DeviceInfo {
   networkType: string | null;
   simInfo: string | null;
   lastHeartbeatAt: string | null;
+  deviceToken?: string | null;
 }
 
 interface Props {
@@ -25,11 +26,31 @@ export default function DeviceStatusBar({ devices }: Props) {
   const [simInfoInput, setSimInfoInput] = useState("");
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [serverOrigin, setServerOrigin] = useState<string>("");
   const [lanUrl, setLanUrl] = useState<string>("http://192.168.1.102:3000");
   const [selectedUrlType, setSelectedUrlType] = useState<"lan" | "origin">("lan");
   const router = useRouter();
+
+  const handleDeleteDevice = async (deviceId: string, name: string) => {
+    if (!confirm(`আপনি কি "${name}" ফোনটি তালিকা থেকে মুছে ফেলতে চান?`)) return;
+    setDeletingId(deviceId);
+    try {
+      const res = await fetch(`/api/voice/devices?deviceId=${deviceId}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        router.refresh();
+      } else {
+        alert("ডিভাইস ডিলিট করতে ব্যর্থ হয়েছে।");
+      }
+    } catch {
+      alert("নেটওয়ার্ক সমস্যা। আবার চেষ্টা করুন।");
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   useEffect(() => {
     const origin = window.location.origin;
@@ -205,6 +226,33 @@ export default function DeviceStatusBar({ devices }: Props) {
                     ? `Ping: ${new Date(d.lastHeartbeatAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
                     : "No ping"}
                 </span>
+              </div>
+
+              {/* Action Buttons: Copy Token & Delete Phone */}
+              <div className="mt-3 pt-2.5 border-t border-neutral-100 dark:border-neutral-800/60 flex items-center justify-between gap-2">
+                {d.deviceToken ? (
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(d.deviceToken!, d.id)}
+                    className="flex-1 py-1.5 px-2.5 rounded-lg text-[11px] font-medium bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    title="এই ফোনের Device Token কপি করুন"
+                  >
+                    <span>{copied === d.id ? "✓ Copied" : "📋 Copy Token"}</span>
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-neutral-400">Token unavailable</span>
+                )}
+
+                <button
+                  type="button"
+                  disabled={deletingId === d.id}
+                  onClick={() => handleDeleteDevice(d.id, d.deviceName)}
+                  className="py-1.5 px-2.5 rounded-lg text-[11px] font-medium bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-950/70 text-red-600 dark:text-red-400 flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                  title="এই ফোনটি ড্যাশবোর্ড থেকে মুছে ফেলুন"
+                >
+                  <span>🗑️</span>
+                  <span>{deletingId === d.id ? "মুছছি..." : "Delete Phone"}</span>
+                </button>
               </div>
             </div>
           ))
