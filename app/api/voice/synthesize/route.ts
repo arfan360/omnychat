@@ -1,20 +1,45 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { authenticateCallingDevice } from "@/lib/voice/device-auth";
 import { db } from "@/db";
 import { aiAgents } from "@/db/schema.ai";
 import { eq, and } from "drizzle-orm";
 import { synthesizeSpeech } from "@/lib/voice/cloning";
 
+/**
+ * Universal Speech Synthesis Endpoint.
+ * Supports:
+ * 1. User Dashboard browser requests (via session cookie)
+ * 2. Android Gateway Phone calls (via x-device-token header)
+ */
 export async function POST(req: NextRequest) {
-  const session = await getSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  let workspaceId: string | null = null;
+
+  // 1. Check Device Token authentication (Android Companion Gateway)
+  const deviceToken = req.headers.get("x-device-token") || req.headers.get("authorization");
+  if (deviceToken) {
+    try {
+      const authDevice = await authenticateCallingDevice(req);
+      workspaceId = authDevice.workspaceId;
+    } catch {
+      // Fallback to checking user session
+    }
   }
 
-  const context = await getActiveWorkspaceContext(session.userId);
-  if (!context) {
-    return NextResponse.json({ error: "No active workspace" }, { status: 400 });
+  // 2. Check User Session authentication (Browser / Computer)
+  if (!workspaceId) {
+    const session = await getSession();
+    if (session) {
+      const context = await getActiveWorkspaceContext(session.userId);
+      if (context) {
+        workspaceId = context.activeWorkspace.id;
+      }
+    }
+  }
+
+  if (!workspaceId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const body = await req.json().catch(() => ({}));
@@ -25,12 +50,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Text is required" }, { status: 400 });
   }
 
-  // If voiceId not explicitly passed, load agent's configured voiceId
+  // If voiceId not explicitly passed, load agent's configured voiceId for this workspace
   if (!voiceId) {
     const [agent] = await db
       .select({ voiceId: aiAgents.voiceId })
       .from(aiAgents)
-      .where(and(eq(aiAgents.workspaceId, context.activeWorkspace.id), eq(aiAgents.isActive, true)))
+      .where(and(eq(aiAgents.workspaceId, workspaceId), eq(aiAgents.isActive, true)))
       .limit(1);
 
     voiceId = agent?.voiceId || "";

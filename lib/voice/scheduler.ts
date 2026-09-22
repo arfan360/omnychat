@@ -85,7 +85,7 @@ export async function getDevicesLiveStatus(workspaceId: string): Promise<DeviceL
     .orderBy(desc(aiCallingDevices.createdAt));
 
   const now = Date.now();
-  const HEARTBEAT_TIMEOUT_MS = 60 * 1000; // 60 seconds
+  const HEARTBEAT_TIMEOUT_MS = 90 * 1000; // 90 seconds (tolerant of mobile network radio transitions)
 
   return devices.map((d) => {
     const lastPing = d.lastHeartbeatAt ? new Date(d.lastHeartbeatAt).getTime() : 0;
