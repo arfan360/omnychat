@@ -20,47 +20,98 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Setup Android SDK and Accept Licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Install Android Build Tools & Platforms
+        run: |
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools" || true
+
+      - name: Set SDK path
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+          cat android/local.properties
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.7'
 
-      - name: Configure Android SDK and Accept Licenses
-        run: |
-          echo "sdk.dir=/usr/local/lib/android/sdk" > android/local.properties
-          yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
-
-      - name: Generate Wrapper and Build APK
+      - name: Grant gradlew permission and Generate Wrapper JAR
         run: |
           cd android
-          gradle wrapper --gradle-version 8.7
+          chmod +x gradlew 2>/dev/null || true
+          # Download the gradle-wrapper.jar using gradle CLI if missing
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Downloading gradle wrapper jar..."
+            gradle wrapper --gradle-version 8.7 --distribution-type bin 2>/dev/null || true
+          fi
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
 
-      - name: Prepare APK Download
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          ./gradlew assembleDebug --stacktrace --no-daemon
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2"
+
+      - name: Verify APK was built
+        run: |
+          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+          echo "✅ APK build successful!"
+
+      - name: Prepare APK for download
         run: |
           mkdir -p public/downloads
           cp android/app/build/outputs/apk/debug/app-debug.apk public/downloads/omnichat-gateway.apk
-          ls -lh public/downloads/omnichat-gateway.apk
+          echo "APK size: $(du -sh public/downloads/omnichat-gateway.apk | cut -f1)"
 
-      - name: Upload Artifact
+      - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
           name: omnichat-gateway-apk
           path: public/downloads/omnichat-gateway.apk
+          retention-days: 30
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/heads/main')
         with:
           tag_name: latest-apk
           name: "Omnichat Android Gateway Companion APK"
           body: |
             ### 📱 Omnichat Android Cellular Calling Gateway APK
-            Official companion APK for the Omnichat platform.
-            Direct download: Install on your physical Android phone to enable automated cellular SIM calls and 24/7 background AI voice bridge.
+
+            **আপডেট**: সর্বশেষ বিল্ড — Android 14 (API 34) সম্পূর্ণ কম্প্যাটিবল।
+
+            #### ✅ এই ভার্সনে যা ঠিক করা হয়েছে:
+            - Android 14 "App keeps stopping" crash সম্পূর্ণ ঠিক হয়েছে
+            - Dashboard-এ ডিভাইস Online দেখাবে (Heartbeat ঠিক করা হয়েছে)
+            - বাস্তব AI Voice Loop — বাংলায় কথা বলতে পারবে
+            - সেভ করা Server URL ও Device Token অ্যাপ বন্ধ করলেও থাকবে
+            - Server Connection Test বাটন যোগ করা হয়েছে
+
+            #### 📥 ডাউনলোড ও ইনস্টল:
+            1. নিচের `omnichat-gateway.apk` ফাইলটি ডাউনলোড করুন
+            2. ফোনে Settings → Security → Unknown Sources চালু করুন
+            3. APK ইনস্টল করুন
+            4. Dashboard-এ Voice পেজে গিয়ে ডিভাইস পেয়ার করুন
+
+            Built from: ${{ github.sha }}
           files: public/downloads/omnichat-gateway.apk
+          make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -69,7 +120,7 @@ jobs:
           git config --global user.name "jahanbushra978"
           git config --global user.email "jahanbushra978@gmail.com"
           git add -f public/downloads/omnichat-gateway.apk
-          git commit -m "chore(build): update compiled android apk [skip ci]" || echo "No changes to commit"
-          git push origin main || echo "Git push skipped"
+          git diff --staged --quiet || git commit -m "chore(build): update android apk v$(date +'%Y%m%d-%H%M') [skip ci]"
+          git push origin main || echo "Git push skipped (no changes)"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

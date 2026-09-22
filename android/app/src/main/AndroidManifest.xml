@@ -5,14 +5,15 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Foreground Service permissions for Android 14+ -->
+    <!-- Foreground Service permissions — Android 14+ (API 34) compatible -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- Telephony and Voice permissions -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
@@ -21,7 +22,11 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Battery info -->
+    <uses-permission android:name="android.permission.BATTERY_STATS" />
+
     <application
+        android:name=".OmnichatApp"
         android:allowBackup="true"
         android:icon="@android:drawable/ic_dialog_info"
         android:label="Omnichat Gateway"
@@ -41,11 +46,19 @@
             </intent-filter>
         </activity>
 
+        <!--
+            foregroundServiceType uses 'dataSync' for 24/7 background telemetry and job polling.
+            This prevents Android 14 SecurityException and ForegroundServiceStartNotAllowedException.
+        -->
         <service
             android:name=".OmnichatService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="phoneCall|microphone" />
+            android:foregroundServiceType="dataSync">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Omnichat AI Voice Calling Bridge and Telemetry Node" />
+        </service>
 
     </application>
 

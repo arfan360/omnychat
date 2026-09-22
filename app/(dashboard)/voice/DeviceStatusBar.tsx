@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 
 export interface DeviceInfo {
@@ -25,8 +25,22 @@ export default function DeviceStatusBar({ devices }: Props) {
   const [simInfoInput, setSimInfoInput] = useState("");
   const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [serverOrigin, setServerOrigin] = useState<string>("");
+  const [lanUrl, setLanUrl] = useState<string>("http://192.168.1.102:3000");
+  const [selectedUrlType, setSelectedUrlType] = useState<"lan" | "origin">("lan");
   const router = useRouter();
+
+  useEffect(() => {
+    const origin = window.location.origin;
+    setServerOrigin(origin);
+    if (origin.includes("localhost") || origin.includes("127.0.0.1")) {
+      setLanUrl("http://192.168.1.102:3000");
+      setSelectedUrlType("lan");
+    } else {
+      setSelectedUrlType("origin");
+    }
+  }, []);
 
   const handleRegisterDevice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,10 +69,10 @@ export default function DeviceStatusBar({ devices }: Props) {
     }
   };
 
-  const copyToClipboard = (text: string) => {
+  const copyToClipboard = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setCopied(id);
+    setTimeout(() => setCopied(null), 2000);
   };
 
   const androidDevices = devices.filter((d) => d.deviceType === "android");
@@ -262,23 +276,45 @@ export default function DeviceStatusBar({ devices }: Props) {
 
                 {/* Server URL */}
                 <div>
-                  <label className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 block mb-1">
-                    ১. Server URL (অ্যাপের Server URL ঘরে দিন)
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-400">
+                      ১. Server URL (ফোনের অ্যাপের Server URL ঘরে পেস্ট করুন)
+                    </label>
+                    <div className="flex items-center gap-1 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedUrlType("lan")}
+                        className={`px-2 py-0.5 rounded cursor-pointer ${selectedUrlType === "lan" ? "bg-blue-600 text-white font-bold" : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400"}`}
+                      >
+                        Wi-Fi IP
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedUrlType("origin")}
+                        className={`px-2 py-0.5 rounded cursor-pointer ${selectedUrlType === "origin" ? "bg-blue-600 text-white font-bold" : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400"}`}
+                      >
+                        Web Origin
+                      </button>
+                    </div>
+                  </div>
                   <div className="flex items-center gap-2">
                     <input
                       readOnly
-                      value="http://10.47.110.41:3000"
-                      className="flex-1 font-mono text-xs p-2.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100"
+                      value={selectedUrlType === "lan" ? lanUrl : serverOrigin}
+                      className="flex-1 font-mono text-xs p-2.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 font-semibold"
                     />
                     <button
                       type="button"
-                      onClick={() => copyToClipboard("http://10.47.110.41:3000")}
-                      className="px-3 py-2.5 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg text-xs font-medium cursor-pointer"
+                      onClick={() => copyToClipboard(selectedUrlType === "lan" ? lanUrl : serverOrigin, "url")}
+                      className="px-3 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium cursor-pointer transition-colors"
                     >
-                      Copy URL
+                      {copied === "url" ? "Copied ✓" : "Copy URL"}
                     </button>
                   </div>
+                  <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1.5 flex items-center gap-1">
+                    <span>💡</span>
+                    <span>ফোন ও পিসি একই Wi-Fi-এ থাকলে <strong>Wi-Fi IP ({lanUrl})</strong> কপি করে ফোনে পেস্ট করুন।</span>
+                  </p>
                 </div>
 
                 {/* Device Token */}
@@ -294,10 +330,10 @@ export default function DeviceStatusBar({ devices }: Props) {
                     />
                     <button
                       type="button"
-                      onClick={() => copyToClipboard(createdToken)}
+                      onClick={() => copyToClipboard(createdToken ?? "", "token")}
                       className="px-3.5 py-2.5 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 rounded-lg text-xs font-medium cursor-pointer"
                     >
-                      {copied ? "Copied ✓" : "Copy Token"}
+                      {copied === "token" ? "Copied ✓" : "Copy Token"}
                     </button>
                   </div>
                 </div>

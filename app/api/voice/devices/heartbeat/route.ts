@@ -8,10 +8,37 @@ import { z } from "zod";
 const HeartbeatSchema = z.object({
   batteryLevel: z.number().int().min(0).max(100).optional(),
   networkType: z.string().max(50).optional(),
+  // Accept both "simInfo" (new) and "carrier" (legacy Android app field)
   simInfo: z.string().max(100).optional(),
-  status: z.enum(["online", "busy", "offline"]).default("online"),
+  carrier: z.string().max(100).optional(),
+  // Accept "idle" as alias for "online" (legacy Android app sends "idle")
+  status: z
+    .enum(["online", "busy", "offline", "idle"])
+    .default("online")
+    .transform((s) => (s === "idle" ? "online" : s) as "online" | "busy" | "offline"),
   capabilities: z.record(z.string(), z.unknown()).optional(),
 });
+
+/**
+ * Health check ping handler for Android app connection tests.
+ */
+export async function GET() {
+  return NextResponse.json({
+    ok: true,
+    service: "Omnichat Gateway Heartbeat API",
+    status: "healthy",
+    timestamp: new Date().toISOString(),
+  });
+}
+
+export async function HEAD() {
+  return new Response(null, {
+    status: 200,
+    headers: {
+      "X-Omnichat-Service": "Gateway-Heartbeat",
+    },
+  });
+}
 
 /**
  * Heartbeat ping from Android phone or background device worker.
@@ -46,8 +73,10 @@ export async function POST(request: NextRequest) {
   if (parsed.data.networkType) {
     updates.networkType = parsed.data.networkType;
   }
-  if (parsed.data.simInfo) {
-    updates.simInfo = parsed.data.simInfo;
+  // Accept "simInfo" or "carrier" (legacy Android app sends carrier)
+  const simInfoValue = parsed.data.simInfo || parsed.data.carrier;
+  if (simInfoValue) {
+    updates.simInfo = simInfoValue;
   }
   if (parsed.data.capabilities) {
     updates.capabilities = parsed.data.capabilities;

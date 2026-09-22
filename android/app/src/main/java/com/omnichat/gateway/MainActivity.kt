@@ -2,6 +2,7 @@ package com.omnichat.gateway
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -15,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,24 +37,34 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
 
@@ -67,8 +79,17 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ ->
-        requestBatteryOptimizationIgnore()
+    ) { permissions ->
+        val allGranted = permissions.values.all { it }
+        if (allGranted) {
+            requestBatteryOptimizationIgnore()
+        } else {
+            Toast.makeText(
+                this,
+                "⚠️ কলিং ও অডিওর জন্য পারমিশন প্রয়োজন। অনুগ্রহ করে সব পারমিশন Allow করুন।",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,60 +125,99 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("BatteryLife")
     private fun requestBatteryOptimizationIgnore() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-                try {
-                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(intent)
-                } catch (ignored: Exception) {}
-            }
+            try {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                    startActivity(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                    )
+                }
+            } catch (ignored: Throwable) {}
         }
     }
 
     private fun startGatewayService(serverUrl: String, deviceToken: String) {
-        val prefs = getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString("server_url", serverUrl)
-            .putString("device_token", deviceToken)
+        val cleanUrl = serverUrl.sanitizeUrl()
+        if (cleanUrl.isBlank()) {
+            Toast.makeText(this, "❌ Server URL দিতে হবে!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (deviceToken.isBlank()) {
+            Toast.makeText(this, "❌ Device Token দিতে হবে!", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        // Save credentials
+        getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE).edit()
+            .putString("server_url", cleanUrl)
+            .putString("device_token", deviceToken.trim())
             .apply()
 
         val intent = Intent(this, OmnichatService::class.java).apply {
             action = OmnichatService.ACTION_START
-            putExtra("server_url", serverUrl)
-            putExtra("device_token", deviceToken)
+            putExtra("server_url", cleanUrl)
+            putExtra("device_token", deviceToken.trim())
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            Toast.makeText(this, "✅ Omnichat Gateway চালু হচ্ছে...", Toast.LENGTH_SHORT).show()
+        } catch (e: Throwable) {
+            Toast.makeText(this, "সার্ভিস চালু ব্যর্থ: ${e.message}", Toast.LENGTH_LONG).show()
         }
-
-        Toast.makeText(this, "Omnichat Gateway Service Started!", Toast.LENGTH_SHORT).show()
     }
 
     private fun stopGatewayService() {
-        val intent = Intent(this, OmnichatService::class.java).apply {
-            action = OmnichatService.ACTION_STOP
+        try {
+            stopService(Intent(this, OmnichatService::class.java).apply {
+                action = OmnichatService.ACTION_STOP
+            })
+            Toast.makeText(this, "🛑 সার্ভিস বন্ধ করা হয়েছে।", Toast.LENGTH_SHORT).show()
+        } catch (ignored: Throwable) {}
+    }
+
+    private fun String.sanitizeUrl(): String {
+        var url = this.trim().trimEnd('/')
+        if (url.isNotBlank() && !url.startsWith("http://") && !url.startsWith("https://")) {
+            url = "http://$url"
         }
-        stopService(intent)
-        Toast.makeText(this, "Service Stopped", Toast.LENGTH_SHORT).show()
+        return url
     }
 }
+
+// ====================================================================================
+// Jetpack Compose UI
+// ====================================================================================
 
 @Composable
 fun GatewayScreen(
     onStartService: (String, String) -> Unit,
     onStopService: () -> Unit
 ) {
-    var serverUrl by remember { mutableStateOf("https://your-domain.com") }
-    var deviceToken by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val prefs = context.getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE)
+
+    var serverUrl by remember {
+        mutableStateOf(prefs.getString("server_url", "") ?: "")
+    }
+    var deviceToken by remember {
+        mutableStateOf(prefs.getString("device_token", "") ?: "")
+    }
+    var validationError by remember { mutableStateOf<String?>(null) }
     var isServiceRunning by remember { mutableStateOf(OmnichatService.isRunning) }
     var statusText by remember { mutableStateOf(OmnichatService.lastLogMessage) }
+    var connectionTestResult by remember { mutableStateOf<String?>(null) }
+    var isTestingConnection by remember { mutableStateOf(false) }
 
-    // Poll service status for UI updates
+    val coroutineScope = rememberCoroutineScope()
+
+    // Status sync loop
     LaunchedEffect(Unit) {
         while (true) {
             isServiceRunning = OmnichatService.isRunning
@@ -166,10 +226,17 @@ fun GatewayScreen(
         }
     }
 
+    fun getClipboardText(): String {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim() ?: ""
+        } catch (e: Exception) { "" }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(20.dp)
+            .padding(18.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -182,11 +249,11 @@ fun GatewayScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .background(Color(0xFF2563EB), RoundedCornerShape(10.dp)),
+                    .size(46.dp)
+                    .background(Color(0xFF2563EB), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(text = "📞", fontSize = 20.sp)
+                Text(text = "📞", fontSize = 24.sp)
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column {
@@ -197,14 +264,14 @@ fun GatewayScreen(
                     color = Color.White
                 )
                 Text(
-                    text = "Mode 2/3 Android Calling Node",
+                    text = "Android 24/7 AI Calling Node (SIM)",
                     fontSize = 12.sp,
                     color = Color(0xFF94A3B8)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
         // Status Card
         Card(
@@ -227,13 +294,12 @@ fun GatewayScreen(
                         color = Color(0xFF64748B)
                     )
                     Text(
-                        text = if (isServiceRunning) "RUNNING (ACTIVE)" else "STOPPED",
-                        fontSize = 16.sp,
+                        text = if (isServiceRunning) "🟢 ACTIVE & ONLINE" else "🔴 STOPPED (অফলাইন)",
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isServiceRunning) Color(0xFF10B981) else Color(0xFFEF4444)
                     )
                 }
-
                 Box(
                     modifier = Modifier
                         .size(16.dp)
@@ -245,9 +311,9 @@ fun GatewayScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        // Inputs Card
+        // Configuration Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -255,61 +321,240 @@ fun GatewayScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
-                    text = "Configuration & Device Token",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "সার্ভার ও ডিভাইস কনফিগারেশন",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "ড্যাশবোর্ডের Voice পেজ (+ Pair Android Phone) থেকে URL ও Token কপি করে দিন:",
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Server URL Input
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "১. Omnichat Server URL",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFE2E8F0)
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            val clip = getClipboardText()
+                            if (clip.isNotBlank()) {
+                                serverUrl = clip
+                                connectionTestResult = null
+                                validationError = null
+                            } else {
+                                Toast.makeText(context, "ক্লিপবোর্ডে কোনো লেখা নেই", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("📋 Paste", fontSize = 11.sp, color = Color(0xFF38BDF8))
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
 
                 OutlinedTextField(
                     value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Omnichat Server URL") },
+                    onValueChange = {
+                        serverUrl = it
+                        connectionTestResult = null
+                        validationError = null
+                    },
+                    placeholder = { Text("http://192.168.1.xxx:3000 বা আপনার ডোমেইন", color = Color(0xFF64748B), fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                // Warning if localhost is entered
+                if (serverUrl.contains("localhost") || serverUrl.contains("127.0.0.1")) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "⚠️ ফোনে 'localhost' কাজ করে না! ড্যাশবোর্ডে দেখানো পিসির Wi-Fi IP (যেমন: http://192.168.1.102:3000) দিন।",
+                        fontSize = 11.sp,
+                        color = Color(0xFFFBBF24)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Device Token Input
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "২. Device Token",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFE2E8F0)
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            val clip = getClipboardText()
+                            if (clip.isNotBlank()) {
+                                deviceToken = clip
+                                validationError = null
+                            } else {
+                                Toast.makeText(context, "ক্লিপবোর্ডে কোনো লেখা নেই", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("📋 Paste", fontSize = 11.sp, color = Color(0xFF38BDF8))
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
 
                 OutlinedTextField(
                     value = deviceToken,
-                    onValueChange = { deviceToken = it },
-                    label = { Text("Device Token (from Dashboard)") },
-                    placeholder = { Text("dev_0123456789abcdef...") },
+                    onValueChange = {
+                        deviceToken = it
+                        validationError = null
+                    },
+                    placeholder = { Text("dev_xxxxxxxxxxxxxxxx...", color = Color(0xFF64748B), fontSize = 12.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                // Validation error banner
+                if (validationError != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = validationError!!,
+                        color = Color(0xFFF87171),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
 
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Connection Test Button
+                Button(
+                    onClick = {
+                        connectionTestResult = null
+                        if (serverUrl.isBlank()) {
+                            connectionTestResult = "❌ প্রথমে Server URL লিখুন বা পেস্ট করুন।"
+                            return@Button
+                        }
+                        if (serverUrl.contains("localhost")) {
+                            connectionTestResult = "❌ ফোনে 'localhost' কাজ করবে না। পিসির Wi-Fi IP (যেমন http://192.168.1.102:3000) দিন।"
+                            return@Button
+                        }
+
+                        isTestingConnection = true
+                        val testUrl = serverUrl.trim().trimEnd('/')
+                            .let { if (!it.startsWith("http")) "http://$it" else it }
+
+                        coroutineScope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) {
+                                    val client = OkHttpClient.Builder()
+                                        .connectTimeout(6, TimeUnit.SECONDS)
+                                        .readTimeout(6, TimeUnit.SECONDS)
+                                        .build()
+                                    val req = Request.Builder()
+                                        .url("$testUrl/api/voice/devices/heartbeat")
+                                        .get()
+                                        .build()
+                                    try {
+                                        val resp = client.newCall(req).execute()
+                                        val code = resp.code
+                                        resp.close()
+                                        if (code in 200..299) "✅ সার্ভারের সাথে সফলভাবে সংযোগ হয়েছে! (HTTP $code)"
+                                        else if (code == 401 || code == 405) "✅ সার্ভার পাওয়া গেছে! (HTTP $code)"
+                                        else "⚠️ সার্ভার রেসপন্স: HTTP $code"
+                                    } catch (e: Exception) {
+                                        "❌ সংযোগ ব্যর্থ: ${e.message?.take(70)} (Wi-Fi ও IP চেক করুন)"
+                                    }
+                                }
+                                connectionTestResult = result
+                            } finally {
+                                isTestingConnection = false
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155))
+                ) {
+                    Text(
+                        if (isTestingConnection) "⏳ সংযোগ পরীক্ষা হচ্ছে..." else "🔌 সংযোগ টেস্ট করুন (Test Connection)",
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp
+                    )
+                }
+
+                // Connection test result card
+                if (connectionTestResult != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (connectionTestResult!!.startsWith("✅"))
+                                Color(0xFF064E3B) else Color(0xFF450A0A)
+                        )
+                    ) {
+                        Text(
+                            text = connectionTestResult!!,
+                            modifier = Modifier.padding(10.dp),
+                            fontSize = 12.sp,
+                            color = if (connectionTestResult!!.startsWith("✅"))
+                                Color(0xFF34D399) else Color(0xFFFCA5A5)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Start / Stop Action Buttons
                 if (!isServiceRunning) {
                     Button(
-                        onClick = { onStartService(serverUrl, deviceToken) },
+                        onClick = {
+                            if (serverUrl.isBlank() || deviceToken.isBlank()) {
+                                validationError = "❌ দয়া করে Server URL এবং Device Token দুটিই পূরণ করুন!"
+                                return@Button
+                            }
+                            validationError = null
+                            onStartService(serverUrl, deviceToken)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
+                            .height(52.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
                     ) {
-                        Text("START GATEWAY SERVICE", fontWeight = FontWeight.Bold)
+                        Text("▶ START GATEWAY SERVICE", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 } else {
                     Button(
                         onClick = { onStopService() },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp),
+                            .height(52.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                     ) {
-                        Text("STOP GATEWAY SERVICE", fontWeight = FontWeight.Bold)
+                        Text("⛔ STOP GATEWAY SERVICE", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
         // Live Log Card
         Card(
@@ -329,16 +574,51 @@ fun GatewayScreen(
                     text = "> $statusText",
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = Color(0xFF38BDF8)
+                    color = Color(0xFF38BDF8),
+                    lineHeight = 18.sp
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Simple Help Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF172554))
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = "💡 সহজ সংযোগ গাইড",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF93C5FD)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                val instructions = listOf(
+                    "১. ফোন ও কম্পিউটার একই Wi-Fi-এ থাকলে ড্যাশবোর্ডে দেখানো IP (যেমন: http://192.168.1.102:3000) দিন।",
+                    "২. সিমের মোবাইল ডেটায় (4G) চালাতে চাইলে সার্ভারের লাইভ পাবলিক ডোমেইন ব্যবহার করুন।",
+                    "৩. ড্যাশবোর্ডে '+ Pair Android Phone' চেপে Token তৈরি করুন ও এখানে পেস্ট করুন।",
+                    "৪. 'START GATEWAY SERVICE' চাপুন এবং সব পারমিশন Allow দিন।"
+                )
+                instructions.forEach { step ->
+                    Text(
+                        text = step,
+                        fontSize = 11.sp,
+                        color = Color(0xFFBAE6FD),
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
         Text(
-            text = "Omnichat Android Calling Node · 24/7 Foreground Bridge",
+            text = "Omnichat Calling Node · 24/7 Cellular Voice Bridge",
             fontSize = 11.sp,
             color = Color(0xFF475569)
         )
+        Spacer(modifier = Modifier.height(8.dp))
     }
 }
