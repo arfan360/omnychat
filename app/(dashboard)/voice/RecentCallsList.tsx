@@ -35,10 +35,38 @@ export default function RecentCallsList({ calls }: Props) {
 
   // Deletion & Storage Management
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [redialingId, setRedialingId] = useState<string | null>(null);
   const [isCleanupOpen, setIsCleanupOpen] = useState(false);
   const [cleanupAction, setCleanupAction] = useState<"calls" | "transcripts" | "schedules" | "all">("calls");
   const [cleaning, setCleaning] = useState(false);
   const [cleanupStatus, setCleanupStatus] = useState("");
+
+  const handleRedialRecent = async (call: RecentCallItem) => {
+    if (!call.phoneNumber || call.phoneNumber === "Browser Live Audio") return;
+    setRedialingId(call.id);
+    try {
+      const res = await fetch("/api/voice/schedules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phoneNumber: call.phoneNumber,
+          customerName: call.contactName || undefined,
+          callingMode: call.callingMode || "android",
+          scheduledAt: new Date().toISOString(),
+        }),
+      });
+      if (res.ok) {
+        router.refresh();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        alert(data.error || "আবার কল শিডিউল করতে সমস্যা হয়েছে।");
+      }
+    } catch {
+      alert("নেটওয়ার্ক সমস্যার কারণে কল করা যায়নি।");
+    } finally {
+      setRedialingId(null);
+    }
+  };
 
   const openTranscript = async (callId: string) => {
     setSelectedCallId(callId);
@@ -232,7 +260,18 @@ export default function RecentCallsList({ calls }: Props) {
                   </td>
                   <td className="py-3">{getStatusBadge(c.status)}</td>
                   <td className="py-3 text-right">
-                    <div className="flex items-center justify-end gap-2">
+                    <div className="flex items-center justify-end gap-2 flex-wrap">
+                      {c.phoneNumber && c.phoneNumber !== "Browser Live Audio" && c.phoneNumber !== "Unknown Contact" && (
+                        <button
+                          onClick={() => handleRedialRecent(c)}
+                          disabled={redialingId === c.id}
+                          title="এই নম্বরে আবার কল শিডিউল করুন"
+                          className="text-xs bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-medium px-2.5 py-1.5 rounded-lg transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <span>{redialingId === c.id ? "⏳" : "🔄"}</span>
+                          <span>{redialingId === c.id ? "যোগ হচ্ছে…" : "আবার কল"}</span>
+                        </button>
+                      )}
                       <button
                         onClick={() => openTranscript(c.id)}
                         className="text-xs bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-medium px-2.5 py-1.5 rounded-lg transition flex items-center gap-1 cursor-pointer"

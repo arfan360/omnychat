@@ -29,6 +29,8 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.telephony.TelephonyManager
+import android.telephony.TelephonyCallback
+import android.telephony.PhoneStateListener
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -48,6 +50,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import android.telecom.Call
+import android.telecom.CallAudioState
+import android.view.KeyEvent
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
@@ -96,6 +102,11 @@ class OmnichatService : Service() {
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
 
+    // Inbound Calling
+    private var inboundTelephonyCallback: Any? = null
+    private var inboundPhoneStateListener: PhoneStateListener? = null
+    @Volatile private var isHandlingInboundCall = false
+
     override fun onCreate() {
         super.onCreate()
         httpClient = OkHttpClient.Builder()
@@ -116,24 +127,36 @@ class OmnichatService : Service() {
             return START_NOT_STICKY
         }
 
-        // 1. Android 8.0+ / 14+ CRITICAL: ALWAYS call startForeground immediately
-        // to prevent ForegroundServiceDidNotStartInTimeException.
+        // 1. Universal Android (8 to 15+) startForeground
         val notification = buildNotification("Omnichat Gateway সচল রয়েছে...")
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                }
                 ServiceCompat.startForeground(
                     this,
                     NOTIFICATION_ID,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    fgsType
                 )
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (e: Throwable) {
-            Log.w(TAG, "startForeground with dataSync type failed, attempting default: ${e.message}")
+            Log.w(TAG, "startForeground with multi-types failed, attempting fallback: ${e.message}")
             try {
-                startForeground(NOTIFICATION_ID, notification)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ServiceCompat.startForeground(
+                        this,
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
             } catch (e2: Throwable) {
                 Log.e(TAG, "startForeground completely failed: ${e2.message}")
                 stopSelf()
@@ -169,6 +192,7 @@ class OmnichatService : Service() {
 
         startHeartbeatLoop()
         startJobPollingLoop()
+        startInboundCallMonitoring()
 
         return START_STICKY
     }
@@ -177,6 +201,7 @@ class OmnichatService : Service() {
         isRunning = false
         heartbeatJob?.cancel()
         pollingJob?.cancel()
+        stopInboundCallMonitoring()
 
         mainHandler.post {
             try {
@@ -451,6 +476,44 @@ class OmnichatService : Service() {
         log("📞 $phoneNumber নম্বরে [${routing.simDescription}] দিয়ে কল লাগানো হচ্ছে...")
 
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        var callEnded = false
+        var callAnswered = false
+
+        // Register telephony listener to track call disconnection / hang-up
+        val telephonyCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                override fun onCallStateChanged(state: Int) {
+                    if (state == TelephonyManager.CALL_STATE_IDLE) {
+                        Log.i(TAG, "Telephony reported CALL_STATE_IDLE (call ended/disconnected)")
+                        callEnded = true
+                    }
+                }
+            }
+        } else null
+
+        val phoneStateListener = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            object : PhoneStateListener() {
+                @Deprecated("Deprecated in Java")
+                override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                    if (state == TelephonyManager.CALL_STATE_IDLE) {
+                        Log.i(TAG, "Telephony reported CALL_STATE_IDLE (call ended/disconnected)")
+                        callEnded = true
+                    }
+                }
+            }
+        } else null
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && telephonyCallback != null) {
+                val executor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) mainExecutor else java.util.concurrent.Executor { mainHandler.post(it) }
+                telephonyManager?.registerTelephonyCallback(executor, telephonyCallback)
+            } else if (phoneStateListener != null) {
+                telephonyManager?.listen(phoneStateListener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to register telephony listener: ${e.message}")
+        }
 
         val focusRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
@@ -485,79 +548,158 @@ class OmnichatService : Service() {
                 startActivity(routing.dialIntent)
             }
 
-            // 2. Allow ringing phase
-            delay(2_000)
-            reportJobStatus(jobId, callId, "ringing", 0)
-            delay(5_000)
-
-            // 3. Audio routing & In-call communication mode with Speakerphone ON
+            // 2. Audio routing & In-call communication mode with Speakerphone ON
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
                     audioManager.requestAudioFocus(focusRequest)
                 }
-                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                audioManager.mode = AudioManager.MODE_IN_CALL
                 audioManager.isSpeakerphoneOn = true
+                OmnichatInCallService.routeToSpeakerphone(null)
             } catch (e: Throwable) {
                 Log.w(TAG, "Audio focus warning: ${e.message}")
             }
 
-            reportJobStatus(jobId, callId, "connected", 0)
-            log("✅ কল কানেক্ট হয়েছে। এআই ভয়েস শুরু হচ্ছে...")
-            updateNotification("🎙️ এআই কথা বলছে: $phoneNumber")
+            // 3. Ringing phase - STRICTLY WAIT FOR ANSWER! DO NOT speak prematurely!
+            reportJobStatus(jobId, callId, "ringing", 0)
+            log("📞 $phoneNumber নম্বরে রিং হচ্ছে... গ্রাহক ফোন রিসিভ করার অপেক্ষা করছি...")
+            updateNotification("📞 রিং হচ্ছে: $phoneNumber (অপেক্ষা করছি)")
 
-            val callStartMs = System.currentTimeMillis()
+            @Volatile var inCallActive = false
+            OmnichatInCallService.onCallActiveListener = {
+                Log.i(TAG, "InCallService reported Call.STATE_ACTIVE (Remote party answered!)")
+                inCallActive = true
+            }
+            OmnichatInCallService.onCallDisconnectedListener = {
+                Log.i(TAG, "InCallService reported Call.STATE_DISCONNECTED")
+                callEnded = true
+            }
 
-            // 4. Speak Initial Greeting (Cloned Voice or TTS)
-            delay(1_000)
-            playVoiceSpeech(agentGreeting, callId)
-            delay(1_500)
+            val dialStartMs = System.currentTimeMillis()
+            val maxRingWaitMs = 50_000L // Wait up to 50 seconds for answer
+            var firstUtterance: String? = null
 
-            reportJobStatus(jobId, callId, "ai_active", 0)
-
-            // 5. Live AI Conversation Turn Loop
-            val maxDurationMs = 5 * 60 * 1000L
-            var turnCount = 0
-            var silenceCount = 0
-
-            while (System.currentTimeMillis() - callStartMs < maxDurationMs && currentStatus == "busy") {
-                turnCount++
-                log("🎙️ Turn $turnCount: আপনার কথা শুনছি... (এখন কথা বলুন)")
-
-                val customerSpeech = listenForSpeech(timeoutMs = 10_000)
-
-                if (customerSpeech.isNullOrBlank()) {
-                    silenceCount++
-                    if (silenceCount >= 3) {
-                        log("🔇 কোনো কথা শোনা যায়নি। কল সমাপ্ত হচ্ছে।")
-                        break
-                    }
-                    continue
-                }
-
-                silenceCount = 0
-                log("👤 কাস্টমার: \"$customerSpeech\"")
-
-                val aiReply = getAiTurnResponse(callId, customerSpeech)
-
-                if (aiReply.isNullOrBlank()) {
-                    log("⚠️ এআই কোনো উত্তর ফেরত দেয়নি, কল শেষ করা হচ্ছে।")
+            // Listen strictly for the answer event. We do NOT run speech recognizer on the ringtone!
+            while (System.currentTimeMillis() - dialStartMs < maxRingWaitMs && !callEnded && currentStatus == "busy") {
+                // If InCallService reported active call
+                if (inCallActive || OmnichatInCallService.currentCall?.state == Call.STATE_ACTIVE) {
+                    callAnswered = true
+                    log("✅ গ্রাহক ফোন রিসিভ করেছেন! (Telecom Call.STATE_ACTIVE)")
                     break
                 }
 
-                log("🤖 এআই: \"$aiReply\"")
-                playVoiceSpeech(aiReply, callId)
-                delay(300)
+                // Fallback for companion mode without default dialer:
+                // We listen for genuine speech only (e.g. "হ্যালো", "কে বলছেন?")
+                if (!OmnichatInCallService.isServiceBound) {
+                    val speech = listenForSpeech(timeoutMs = 5_000)
+                    if (!speech.isNullOrBlank()) {
+                        firstUtterance = speech
+                        callAnswered = true
+                        log("✅ গ্রাহকের কণ্ঠস্বর শনাক্ত হয়েছে: \"$speech\"")
+                        break
+                    }
+                } else {
+                    delay(400)
+                }
+
+                if (callEnded) {
+                    log("📴 কলটি রিসিভ করার আগেই কেটে দেওয়া হয়েছে বা শেষ হয়েছে।")
+                    break
+                }
             }
 
-            val durationSec = ((System.currentTimeMillis() - callStartMs) / 1000).toInt()
-            log("✅ $phoneNumber-এর সাথে কল সফলভাবে শেষ হয়েছে। সময়: ${durationSec}s")
-            reportJobStatus(jobId, callId, "completed", durationSec)
+            if (!callEnded && callAnswered && currentStatus == "busy") {
+                reportJobStatus(jobId, callId, "connected", 0)
+                reportJobStatus(jobId, callId, "ai_active", 0)
+                log("✅ কল সফলভাবে যুক্ত হয়েছে! এআই সরাসরি লাইভ কথা বলছে...")
+                updateNotification("🎙️ এআই কথা বলছে: $phoneNumber")
+
+                val callStartMs = System.currentTimeMillis()
+
+                // If customer said something like "হ্যালো" or "কে বলছেন":
+                // Send it to AI or speak greeting after a brief natural pause
+                if (!firstUtterance.isNullOrBlank()) {
+                    log("👤 গ্রাহক: \"$firstUtterance\"")
+                    val initialReply = getAiTurnResponse(callId, firstUtterance) ?: agentGreeting
+                    log("🤖 এআই: \"$initialReply\"")
+                    playVoiceSpeech(initialReply, callId)
+                } else {
+                    // Customer answered silently, wait 1 second for them to say hello, then greet
+                    delay(1000)
+                    log("🤖 এআই শুভেচ্ছা বার্তা: \"$agentGreeting\"")
+                    playVoiceSpeech(agentGreeting, callId)
+                }
+
+                // 5. Live AI Two-Way Conversation Loop
+                val maxDurationMs = 5 * 60 * 1000L
+                var turnCount = 0
+                var consecutiveSilence = 0
+
+                while (System.currentTimeMillis() - callStartMs < maxDurationMs && !callEnded && currentStatus == "busy") {
+                    turnCount++
+                    log("🎙️ Turn $turnCount: গ্রাহকের কথা শুনছি... (এখন কথা বলুন)")
+
+                    val customerSpeech = listenForSpeech(timeoutMs = 9_000)
+
+                    if (callEnded) {
+                        log("📴 গ্রাহক ফোন রেখে দিয়েছেন।")
+                        break
+                    }
+
+                    if (customerSpeech.isNullOrBlank()) {
+                        consecutiveSilence++
+                        if (consecutiveSilence == 1) {
+                            // Prompt politely if silence
+                            val prompt = "হ্যালো, আপনি কি আমাকে শুনতে পাচ্ছেন?"
+                            log("🤖 এআই: \"$prompt\"")
+                            playVoiceSpeech(prompt, callId)
+                            continue
+                        } else if (consecutiveSilence >= 3) {
+                            log("🔇 কোনো কথা শোনা যায়নি। কল সমাপ্ত হচ্ছে।")
+                            break
+                        }
+                        continue
+                    }
+
+                    consecutiveSilence = 0
+                    log("👤 গ্রাহক: \"$customerSpeech\"")
+
+                    val aiReply = getAiTurnResponse(callId, customerSpeech)
+                    if (aiReply.isNullOrBlank()) {
+                        log("⚠️ এআই কোনো উত্তর ফেরত দেয়নি, কল শেষ করা হচ্ছে।")
+                        break
+                    }
+
+                    log("🤖 এআই: \"$aiReply\"")
+                    playVoiceSpeech(aiReply, callId)
+                    delay(200)
+                }
+
+                val durationSec = ((System.currentTimeMillis() - callStartMs) / 1000).toInt()
+                log("✅ $phoneNumber-এর সাথে কথা সফলভাবে শেষ হয়েছে। সময়: ${durationSec}s")
+                reportJobStatus(jobId, callId, "completed", durationSec)
+            } else {
+                // Call was rejected or timed out without answer
+                log("⚠️ কল কানেক্ট হয়নি বা মিসড হয়েছে।")
+                reportJobStatus(jobId, callId, if (callEnded) "missed" else "failed", 0, "Call not answered or declined")
+            }
 
         } catch (e: Throwable) {
             Log.e(TAG, "কল চলাকালীন ত্রুটি: ${e.message}", e)
             log("❌ কল ত্রুটি: ${e.message}")
             reportJobStatus(jobId, callId, "failed", 0, e.message)
         } finally {
+            OmnichatInCallService.onCallActiveListener = null
+            OmnichatInCallService.onCallDisconnectedListener = null
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && telephonyCallback != null) {
+                    telephonyManager?.unregisterTelephonyCallback(telephonyCallback)
+                } else if (phoneStateListener != null) {
+                    telephonyManager?.listen(phoneStateListener, PhoneStateListener.LISTEN_NONE)
+                }
+            } catch (ignored: Throwable) {}
+
             try {
                 audioManager.isSpeakerphoneOn = false
                 audioManager.mode = AudioManager.MODE_NORMAL
@@ -569,6 +711,285 @@ class OmnichatService : Service() {
             currentStatus = "idle"
             updateNotification("Online — কলিংয়ের জন্য প্রস্তুত")
             log("📴 কল সেশন শেষ। পরবর্তী কলের জন্য অপেক্ষা করছি...")
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Inbound Cellular Calling — Auto-Answer & Live AI Response Engine
+    // ----------------------------------------------------------------------------------
+
+    private fun startInboundCallMonitoring() {
+        // 1. Direct Telecom InCallService hook (instant and highest priority)
+        OmnichatInCallService.onIncomingRingingListener = { _, incomingNum ->
+            val number = if (incomingNum.isNotBlank()) incomingNum else "গ্রাহক"
+            if (currentStatus != "busy" && !isHandlingInboundCall) {
+                log("📞 ইনকামিং কল আসছে: $number (InCallService)। এআই রিসিভ করছে...")
+                updateNotification("📞 ইনকামিং কল আসছে: $number")
+                serviceScope.launch {
+                    executeInboundCall(number)
+                }
+            }
+        }
+
+        // 2. TelephonyManager fallback hook for all Android versions (8 through 15+)
+        val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) {
+                        handleGlobalCallState(state, null)
+                    }
+                }
+                inboundTelephonyCallback = callback
+                val executor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) mainExecutor else java.util.concurrent.Executor { mainHandler.post(it) }
+                telephonyManager.registerTelephonyCallback(executor, callback)
+            } else {
+                val listener = object : PhoneStateListener() {
+                    @Deprecated("Deprecated in Java")
+                    override fun onCallStateChanged(state: Int, incomingNumber: String?) {
+                        handleGlobalCallState(state, incomingNumber)
+                    }
+                }
+                inboundPhoneStateListener = listener
+                telephonyManager.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+            Log.i(TAG, "Inbound call monitoring registered.")
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to register inbound call monitoring: ${e.message}")
+        }
+    }
+
+    private fun stopInboundCallMonitoring() {
+        OmnichatInCallService.onIncomingRingingListener = null
+        val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && inboundTelephonyCallback != null) {
+                telephonyManager.unregisterTelephonyCallback(inboundTelephonyCallback as TelephonyCallback)
+            } else if (inboundPhoneStateListener != null) {
+                telephonyManager.listen(inboundPhoneStateListener, PhoneStateListener.LISTEN_NONE)
+            }
+        } catch (ignored: Throwable) {}
+        inboundTelephonyCallback = null
+        inboundPhoneStateListener = null
+    }
+
+    private fun handleGlobalCallState(state: Int, incomingNumber: String?) {
+        when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> {
+                if (currentStatus != "busy" && !isHandlingInboundCall) {
+                    val number = incomingNumber ?: "গ্রাহক"
+                    log("📞 ইনকামিং কল আসছে: $number। এআই স্বয়ংক্রিয়ভাবে রিসিভ করার প্রস্তুতি নিচ্ছে...")
+                    updateNotification("📞 ইনকামিং কল আসছে: $number")
+                    serviceScope.launch {
+                        executeInboundCall(number)
+                    }
+                }
+            }
+            TelephonyManager.CALL_STATE_IDLE -> {
+                if (isHandlingInboundCall) {
+                    log("📴 ইনকামিং কল শেষ হয়েছে।")
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun executeInboundCall(callerNumber: String) {
+        isHandlingInboundCall = true
+        currentStatus = "busy"
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+
+        // Wait 1.0 second so phone completes initial ring alert
+        delay(1000)
+
+        // 1. Multi-tier Auto-Answer incoming call
+        var answered = false
+
+        // Tier 1: Native InCallService (100% reliable)
+        try {
+            answered = OmnichatInCallService.answerActiveCall()
+            if (answered) {
+                log("✅ ইনকামিং কল স্বয়ংক্রিয়ভাবে রিসিভ করা হয়েছে (InCallService)!")
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Tier 1 InCallService answer warning: ${e.message}")
+        }
+
+        // Tier 2: TelecomManager.acceptRingingCall (Android 8.0+)
+        if (!answered && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                val telecomManager = getSystemService(Context.TELECOM_SERVICE) as? android.telecom.TelecomManager
+                telecomManager?.acceptRingingCall()
+                answered = true
+                log("✅ ইনকামিং কল স্বয়ংক্রিয়ভাবে রিসিভ করা হয়েছে (TelecomManager)!")
+            } catch (e: Throwable) {
+                Log.w(TAG, "Tier 2 TelecomManager.acceptRingingCall warning: ${e.message}")
+            }
+        }
+
+        // Tier 3: Media button event injection (Headset Hook simulation - universal Android fallback)
+        if (!answered) {
+            try {
+                val downEvent = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_HEADSETHOOK)
+                val upEvent = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_HEADSETHOOK)
+                audioManager.dispatchMediaKeyEvent(downEvent)
+                audioManager.dispatchMediaKeyEvent(upEvent)
+                answered = true
+                log("✅ ইনকামিং কল স্বয়ংক্রিয়ভাবে রিসিভ করা হয়েছে (Headset Hook Event)!")
+            } catch (e: Throwable) {
+                Log.w(TAG, "Tier 3 HeadsetHook warning: ${e.message}")
+            }
+        }
+
+        // 2. Audio routing to in-call and speakerphone
+        val focusRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+            } catch (e: Throwable) { null }
+        } else null
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+                audioManager.requestAudioFocus(focusRequest)
+            }
+            audioManager.mode = AudioManager.MODE_IN_CALL
+            audioManager.isSpeakerphoneOn = true
+            OmnichatInCallService.routeToSpeakerphone(null)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Inbound audio setup warning: ${e.message}")
+        }
+
+        // 3. Register Inbound Call with Server
+        var callId = ""
+        var greeting = "আসসালামু আলাইকুম, আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
+
+        try {
+            val inboundData = registerInboundCallOnServer(callerNumber)
+            if (inboundData != null) {
+                callId = inboundData.optString("callId", "")
+                greeting = inboundData.optString("greeting", greeting)
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Register inbound call warning: ${e.message}")
+        }
+
+        log("🤖 এআই সালাম ও শুভেচ্ছা জানাচ্ছে...")
+        updateNotification("🎙️ এআই কথা বলছে: $callerNumber")
+
+        // 4. Speak Greeting
+        delay(800)
+        playVoiceSpeech(greeting, callId)
+
+        // 5. Live AI Conversation Turn Loop
+        val callStartMs = System.currentTimeMillis()
+        val maxDurationMs = 5 * 60 * 1000L
+        var turnCount = 0
+        var consecutiveSilence = 0
+
+        while (System.currentTimeMillis() - callStartMs < maxDurationMs && currentStatus == "busy") {
+            turnCount++
+            log("🎙️ Turn $turnCount: কাস্টমারের কথা শুনছি... (এখন কথা বলুন)")
+
+            val customerSpeech = listenForSpeech(timeoutMs = 9_000)
+
+            if (telephonyManager?.callState == TelephonyManager.CALL_STATE_IDLE) {
+                log("📴 কাস্টমার ফোন রেখে দিয়েছেন।")
+                break
+            }
+
+            if (customerSpeech.isNullOrBlank()) {
+                consecutiveSilence++
+                if (consecutiveSilence == 1) {
+                    val prompt = "হ্যালো, আপনি কি আমাকে শুনতে পাচ্ছেন?"
+                    log("🤖 এআই: \"$prompt\"")
+                    playVoiceSpeech(prompt, callId)
+                    continue
+                } else if (consecutiveSilence >= 3) {
+                    log("🔇 কোনো কথা শোনা যায়নি। কল সমাপ্ত হচ্ছে।")
+                    break
+                }
+                continue
+            }
+
+            consecutiveSilence = 0
+            log("👤 কাস্টমার: \"$customerSpeech\"")
+
+            val aiReply = getAiTurnResponse(callId, customerSpeech)
+            if (aiReply.isNullOrBlank()) {
+                log("⚠️ এআই কোনো উত্তর ফেরত দেয়নি, কল শেষ করা হচ্ছে।")
+                break
+            }
+
+            log("🤖 এআই: \"$aiReply\"")
+            playVoiceSpeech(aiReply, callId)
+            delay(200)
+        }
+
+        val durationSec = ((System.currentTimeMillis() - callStartMs) / 1000).toInt()
+        log("✅ ইনকামিং কল সমাপ্ত। সময়: ${durationSec}s")
+        completeInboundCallOnServer(callId, durationSec)
+
+        // Cleanup
+        try {
+            audioManager.isSpeakerphoneOn = false
+            audioManager.mode = AudioManager.MODE_NORMAL
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
+                audioManager.abandonAudioFocusRequest(focusRequest)
+            }
+        } catch (ignored: Throwable) {}
+
+        isHandlingInboundCall = false
+        currentStatus = "idle"
+        updateNotification("Online — কলিংয়ের জন্য প্রস্তুত")
+    }
+
+    private fun registerInboundCallOnServer(callerNumber: String): JSONObject? {
+        return try {
+            val body = JSONObject().apply {
+                put("callerNumber", callerNumber)
+            }
+            val request = Request.Builder()
+                .url("${serverUrl}/api/voice/devices/inbound")
+                .header("x-device-token", deviceToken)
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    JSONObject(response.body?.string() ?: "{}")
+                } else null
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "registerInboundCallOnServer error: ${e.message}")
+            null
+        }
+    }
+
+    private fun completeInboundCallOnServer(callId: String, durationSec: Int) {
+        if (callId.isBlank()) return
+        try {
+            val body = JSONObject().apply {
+                put("callId", callId)
+                put("durationSeconds", durationSec)
+                put("status", "completed")
+            }
+            val request = Request.Builder()
+                .url("${serverUrl}/api/voice/devices/inbound")
+                .header("x-device-token", deviceToken)
+                .patch(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            httpClient.newCall(request).execute().close()
+        } catch (e: Throwable) {
+            Log.w(TAG, "completeInboundCallOnServer error: ${e.message}")
         }
     }
 
@@ -590,36 +1011,38 @@ class OmnichatService : Service() {
     }
 
     private suspend fun tryPlayServerClonedAudio(text: String): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val bodyJson = JSONObject().apply {
-                put("text", text)
-            }
-
-            val request = Request.Builder()
-                .url("${serverUrl}/api/voice/synthesize")
-                .header("x-device-token", deviceToken)
-                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-
-            val response = httpClient.newCall(request).execute()
-            val contentType = response.header("Content-Type", "")
-
-            if (response.isSuccessful && (contentType?.contains("audio") == true || contentType?.contains("mpeg") == true)) {
-                val bytes = response.body?.bytes() ?: return@withContext false
-                if (bytes.isNotEmpty()) {
-                    val tempFile = File(cacheDir, "speech_${System.currentTimeMillis()}.mp3")
-                    FileOutputStream(tempFile).use { it.write(bytes) }
-
-                    playAudioFile(tempFile)
-                    tempFile.delete()
-                    return@withContext true
+        val result = withTimeoutOrNull(2000L) {
+            try {
+                val bodyJson = JSONObject().apply {
+                    put("text", text)
                 }
+
+                val request = Request.Builder()
+                    .url("${serverUrl}/api/voice/synthesize")
+                    .header("x-device-token", deviceToken)
+                    .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                val response = httpClient.newCall(request).execute()
+                val contentType = response.header("Content-Type", "")
+
+                if (response.isSuccessful && (contentType?.contains("audio") == true || contentType?.contains("mpeg") == true)) {
+                    val bytes = response.body?.bytes() ?: return@withTimeoutOrNull false
+                    if (bytes.isNotEmpty()) {
+                        val tempFile = File(cacheDir, "speech_${System.currentTimeMillis()}.mp3")
+                        FileOutputStream(tempFile).use { it.write(bytes) }
+
+                        playAudioFile(tempFile)
+                        tempFile.delete()
+                        return@withTimeoutOrNull true
+                    }
+                }
+                false
+            } catch (e: Throwable) {
+                false
             }
-            false
-        } catch (e: Throwable) {
-            Log.w(TAG, "Server cloned voice synthesis unavailable, using device TTS: ${e.message}")
-            false
         }
+        result ?: false
     }
 
     private suspend fun playAudioFile(file: File) = suspendCancellableCoroutine<Unit> { cont ->
@@ -693,7 +1116,7 @@ class OmnichatService : Service() {
     }
 
     // ----------------------------------------------------------------------------------
-    // Speech Recognition — 100% Main Thread Safe
+    // Speech Recognition — 100% Main Thread Safe & Fast Responsive Turn-Taking
     // ----------------------------------------------------------------------------------
 
     private suspend fun listenForSpeech(timeoutMs: Long = 10_000): String? {
@@ -717,9 +1140,9 @@ class OmnichatService : Service() {
                         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
                         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
-                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
-                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 800L)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
                     }
 
                     val timeoutJob = serviceScope.launch {

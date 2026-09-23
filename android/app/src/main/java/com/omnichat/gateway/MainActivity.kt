@@ -74,8 +74,10 @@ class MainActivity : ComponentActivity() {
         add(Manifest.permission.RECORD_AUDIO)
         add(Manifest.permission.CALL_PHONE)
         add(Manifest.permission.READ_PHONE_STATE)
+        add(Manifest.permission.READ_CALL_LOG)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             add(Manifest.permission.READ_PHONE_NUMBERS)
+            add(Manifest.permission.ANSWER_PHONE_CALLS)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
@@ -109,11 +111,50 @@ class MainActivity : ComponentActivity() {
                 ) {
                     GatewayScreen(
                         onStartService = { url, token -> startGatewayService(url, token) },
-                        onStopService = { stopGatewayService() }
+                        onStopService = { stopGatewayService() },
+                        onSetDefaultDialer = { requestDefaultDialerRole() },
+                        checkIsDefaultDialer = { isDefaultDialer() }
                     )
                 }
             }
         }
+    }
+
+    fun requestDefaultDialerRole() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(Context.ROLE_SERVICE) as? android.app.role.RoleManager
+            if (roleManager != null && roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_DIALER)) {
+                if (!roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_DIALER)) {
+                    val intent = roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_DIALER)
+                    startActivity(intent)
+                    return
+                }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val telecomManager = getSystemService(Context.TELECOM_SERVICE) as? android.telecom.TelecomManager
+                if (telecomManager?.defaultDialerPackage != packageName) {
+                    val intent = Intent(android.telecom.TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).apply {
+                        putExtra(android.telecom.TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, packageName)
+                    }
+                    startActivity(intent)
+                } else {
+                    Toast.makeText(this, "✅ Omnichat ইতিমধ্যে ডিফল্ট কলিং অ্যাপ হিসেবে সক্রিয় রয়েছে!", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this, "ডিফল্ট ডায়ালার সেট করতে ফোনের সেটিংসে যান: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun isDefaultDialer(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val telecomManager = getSystemService(Context.TELECOM_SERVICE) as? android.telecom.TelecomManager
+            return telecomManager?.defaultDialerPackage == packageName
+        }
+        return false
     }
 
     private fun checkAndRequestPermissions() {
@@ -209,7 +250,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun GatewayScreen(
     onStartService: (String, String) -> Unit,
-    onStopService: () -> Unit
+    onStopService: () -> Unit,
+    onSetDefaultDialer: () -> Unit,
+    checkIsDefaultDialer: () -> Boolean
 ) {
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE)
@@ -234,6 +277,7 @@ fun GatewayScreen(
     var statusText by remember { mutableStateOf(OmnichatService.lastLogMessage) }
     var connectionTestResult by remember { mutableStateOf<String?>(null) }
     var isTestingConnection by remember { mutableStateOf(false) }
+    var isDefaultDialerActive by remember { mutableStateOf(checkIsDefaultDialer()) }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -243,6 +287,7 @@ fun GatewayScreen(
         while (true) {
             isServiceRunning = OmnichatService.isRunning
             statusText = OmnichatService.lastLogMessage
+            isDefaultDialerActive = checkIsDefaultDialer()
             delay(1000)
         }
     }
@@ -285,7 +330,7 @@ fun GatewayScreen(
                     color = Color.White
                 )
                 Text(
-                    text = "Android 24/7 AI Calling Node (SIM)",
+                    text = "Universal Android 24/7 AI Calling Node (SIM)",
                     fontSize = 12.sp,
                     color = Color(0xFF94A3B8)
                 )
@@ -329,6 +374,48 @@ fun GatewayScreen(
                             CircleShape
                         )
                 )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Default Calling App (InCallService) Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "স্বয়ংক্রিয় রিসিভ ও ব্যাকগ্রাউন্ড কলিং (Default Phone App)",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (isDefaultDialerActive)
+                        "🟢 সক্রিয়: ইনকামিং কল স্বয়ংক্রিয় রিসিভ হবে এবং রিসিভ হওয়ার পরই এআই কথা বলবে।"
+                    else
+                        "⚪ সাধারণ মোড: ইনকামিং কল সরাসরি অটো-রিসিভ করতে নিচে ট্যাপ করে ডিফল্ট ডায়ালার অন করুন।",
+                    fontSize = 11.sp,
+                    color = if (isDefaultDialerActive) Color(0xFF34D399) else Color(0xFF94A3B8),
+                    lineHeight = 16.sp
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onSetDefaultDialer,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (isDefaultDialerActive) Color(0xFF10B981) else Color(0xFF3B82F6))
+                ) {
+                    Text(
+                        text = if (isDefaultDialerActive) "✅ ইতিমধ্যে ডিফল্ট কলিং অ্যাপ হিসেবে সেট রয়েছে" else "📱 ডিফল্ট কলিং অ্যাপ সেট করুন (Set Default Dialer)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDefaultDialerActive) Color(0xFF10B981) else Color(0xFF60A5FA)
+                    )
+                }
             }
         }
 

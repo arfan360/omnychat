@@ -281,6 +281,88 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ ok: true, status: "completed" });
   }
 
+  // Action: Redial (Duplicate schedule with current timestamp as scheduled)
+  if (action === "redial") {
+    const [newSchedule] = await db
+      .insert(aiCallSchedules)
+      .values({
+        workspaceId,
+        agentId: schedule.agentId,
+        phoneNumber: schedule.phoneNumber,
+        customerName: schedule.customerName,
+        callingMode: schedule.callingMode,
+        assignedDeviceId: schedule.assignedDeviceId,
+        fallbackPolicy: schedule.fallbackPolicy,
+        scheduledAt: new Date(),
+        repeatInterval: "none",
+        customInstructions: schedule.customInstructions,
+        callSettings: schedule.callSettings,
+        status: "scheduled",
+      })
+      .returning();
+
+    return NextResponse.json({
+      ok: true,
+      schedule: newSchedule,
+      message: "কল পুনরায় শিডিউলে যোগ করা হয়েছে",
+    });
+  }
+
+  // Action: Update schedule details (edit phone, customer name, calling mode, time, notes, status)
+  if (action === "update") {
+    const {
+      phoneNumber,
+      customerName,
+      callingMode,
+      scheduledAt,
+      customInstructions,
+      status,
+      assignedDeviceId,
+    } = body;
+
+    const updateData: Record<string, unknown> = {
+      updatedAt: new Date(),
+    };
+
+    if (typeof phoneNumber === "string" && phoneNumber.trim().length > 0) {
+      updateData.phoneNumber = phoneNumber.trim();
+    }
+    if (customerName !== undefined) {
+      updateData.customerName = customerName ? String(customerName).trim() : null;
+    }
+    if (callingMode && ["computer", "android", "both"].includes(callingMode)) {
+      updateData.callingMode = callingMode;
+    }
+    if (assignedDeviceId !== undefined) {
+      updateData.assignedDeviceId = assignedDeviceId || null;
+    }
+    if (customInstructions !== undefined) {
+      updateData.customInstructions = customInstructions ? String(customInstructions).trim() : null;
+    }
+    if (scheduledAt) {
+      const parsedDate = new Date(scheduledAt);
+      if (!isNaN(parsedDate.getTime())) {
+        updateData.scheduledAt = parsedDate;
+      }
+    }
+    if (status && ["scheduled", "queued", "completed", "failed", "cancelled"].includes(status)) {
+      updateData.status = status;
+      if (status === "scheduled") {
+        updateData.executionLock = null;
+        updateData.errorMessage = null;
+        updateData.lockedAt = null;
+      }
+    }
+
+    const [updated] = await db
+      .update(aiCallSchedules)
+      .set(updateData)
+      .where(and(eq(aiCallSchedules.id, schedule.id), eq(aiCallSchedules.workspaceId, workspaceId)))
+      .returning();
+
+    return NextResponse.json({ ok: true, schedule: updated });
+  }
+
   return NextResponse.json({ error: "Invalid action" }, { status: 400 });
 }
 
