@@ -392,9 +392,24 @@ export default function ScheduleCallForm({ devices, agents }: Props) {
 
                     {/* Time */}
                     <div>
-                      <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 block mb-1">
-                        কলের সময় <span className="text-red-500">*</span>
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                          কলের সময় <span className="text-red-500">*</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const now = new Date();
+                            updateCustomerField(c.id, "date", now.toISOString().slice(0, 10));
+                            updateCustomerField(c.id, "time", now.toTimeString().slice(0, 5));
+                          }}
+                          className="text-[10px] text-blue-600 dark:text-blue-400 font-bold hover:underline cursor-pointer flex items-center gap-0.5"
+                          title="এখনই কল পাঠাতে বর্তমান সময় সেট করুন"
+                        >
+                          <span>⚡</span>
+                          <span>এখনই কল (Now)</span>
+                        </button>
+                      </div>
                       <input
                         type="time"
                         required
