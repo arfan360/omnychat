@@ -146,6 +146,12 @@ class OmnichatService : Service() {
         val passedUrl = intent?.getStringExtra("server_url") ?: prefs.getString("server_url", "") ?: ""
         val passedToken = intent?.getStringExtra("device_token") ?: prefs.getString("device_token", "") ?: ""
 
+        val passedSlot = intent?.getIntExtra(SimHelper.PREF_SIM_SLOT, -2) ?: -2
+        val passedSubId = intent?.getIntExtra(SimHelper.PREF_SIM_SUB_ID, -2) ?: -2
+        if (passedSlot != -2 && passedSubId != -2) {
+            SimHelper.saveSelectedSim(this, passedSlot, passedSubId, "")
+        }
+
         serverUrl = passedUrl.sanitizeUrl()
         deviceToken = passedToken.trim()
 
@@ -156,9 +162,10 @@ class OmnichatService : Service() {
             return START_STICKY
         }
 
+        val simDesc = SimHelper.getSelectedSimDisplayLabel(this)
         isRunning = true
-        log("✅ Gateway চালু হয়েছে। সার্ভার: $serverUrl")
-        updateNotification("Online — কলিংয়ের জন্য প্রস্তুত")
+        log("✅ Gateway চালু হয়েছে। সার্ভার: $serverUrl | সিম: $simDesc")
+        updateNotification("Online — কলিংয়ের জন্য প্রস্তুত ($simDesc)")
 
         startHeartbeatLoop()
         startJobPollingLoop()
@@ -284,11 +291,8 @@ class OmnichatService : Service() {
         }
     } catch (e: Throwable) { "unknown" }
 
-    @SuppressLint("MissingPermission")
     private fun getCarrierName(): String = try {
-        val tm = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-        val name = tm.networkOperatorName.ifBlank { tm.simOperatorName }
-        if (name.isNotBlank()) name else "SIM Network"
+        SimHelper.getSelectedSimDisplayLabel(this)
     } catch (e: Throwable) { "SIM Network" }
 
     // ----------------------------------------------------------------------------------
@@ -442,8 +446,9 @@ class OmnichatService : Service() {
         agentGreeting: String
     ) {
         currentStatus = "busy"
+        val routing = SimHelper.prepareCallRouting(this, phoneNumber)
         updateNotification("📞 কলে যুক্ত হচ্ছে: $phoneNumber...")
-        log("📞 $phoneNumber নম্বরে সিম দিয়ে কল লাগানো হচ্ছে...")
+        log("📞 $phoneNumber নম্বরে [${routing.simDescription}] দিয়ে কল লাগানো হচ্ছে...")
 
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -465,12 +470,22 @@ class OmnichatService : Service() {
         try {
             reportJobStatus(jobId, callId, "initiating", 0)
 
-            // 1. Dial via Android Cellular Telecom
-            val dialIntent = Intent(Intent.ACTION_CALL).apply {
-                data = Uri.parse("tel:$phoneNumber")
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            // 1. Dial via Android Cellular Telecom using selected SIM
+            var placedViaTelecom = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && routing.phoneAccountHandle != null) {
+                try {
+                    val telecomManager = getSystemService(Context.TELECOM_SERVICE) as? android.telecom.TelecomManager
+                    telecomManager?.placeCall(Uri.parse("tel:$phoneNumber"), routing.extrasBundle)
+                    placedViaTelecom = true
+                    Log.i(TAG, "Placed call via TelecomManager using handle: ${routing.phoneAccountHandle}")
+                } catch (e: Throwable) {
+                    Log.w(TAG, "TelecomManager.placeCall failed, falling back to startActivity: ${e.message}")
+                }
             }
-            startActivity(dialIntent)
+
+            if (!placedViaTelecom) {
+                startActivity(routing.dialIntent)
+            }
 
             // 2. Allow ringing phase
             delay(2_000)

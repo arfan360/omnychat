@@ -15,8 +15,10 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +74,9 @@ class MainActivity : ComponentActivity() {
         add(Manifest.permission.RECORD_AUDIO)
         add(Manifest.permission.CALL_PHONE)
         add(Manifest.permission.READ_PHONE_STATE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            add(Manifest.permission.READ_PHONE_NUMBERS)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -149,6 +154,9 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        val simSlot = SimHelper.getSelectedSimSlot(this)
+        val simSubId = SimHelper.getSelectedSimSubId(this)
+
         // Save credentials
         getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE).edit()
             .putString("server_url", cleanUrl)
@@ -159,6 +167,8 @@ class MainActivity : ComponentActivity() {
             action = OmnichatService.ACTION_START
             putExtra("server_url", cleanUrl)
             putExtra("device_token", deviceToken.trim())
+            putExtra(SimHelper.PREF_SIM_SLOT, simSlot)
+            putExtra(SimHelper.PREF_SIM_SUB_ID, simSubId)
         }
 
         try {
@@ -167,7 +177,8 @@ class MainActivity : ComponentActivity() {
             } else {
                 startService(intent)
             }
-            Toast.makeText(this, "✅ Omnichat Gateway চালু হচ্ছে...", Toast.LENGTH_SHORT).show()
+            val simLabel = SimHelper.getSelectedSimDisplayLabel(this)
+            Toast.makeText(this, "✅ Omnichat Gateway চালু হচ্ছে... ($simLabel)", Toast.LENGTH_SHORT).show()
         } catch (e: Throwable) {
             Toast.makeText(this, "সার্ভিস চালু ব্যর্থ: ${e.message}", Toast.LENGTH_LONG).show()
         }
@@ -209,6 +220,15 @@ fun GatewayScreen(
     var deviceToken by remember {
         mutableStateOf(prefs.getString("device_token", "") ?: "")
     }
+    var selectedSimSlot by remember {
+        mutableStateOf(SimHelper.getSelectedSimSlot(context))
+    }
+    var selectedSimSubId by remember {
+        mutableStateOf(SimHelper.getSelectedSimSubId(context))
+    }
+    var availableSims by remember {
+        mutableStateOf(SimHelper.getAvailableSims(context))
+    }
     var validationError by remember { mutableStateOf<String?>(null) }
     var isServiceRunning by remember { mutableStateOf(OmnichatService.isRunning) }
     var statusText by remember { mutableStateOf(OmnichatService.lastLogMessage) }
@@ -219,6 +239,7 @@ fun GatewayScreen(
 
     // Status sync loop
     LaunchedEffect(Unit) {
+        availableSims = SimHelper.getAvailableSims(context)
         while (true) {
             isServiceRunning = OmnichatService.isRunning
             statusText = OmnichatService.lastLogMessage
@@ -435,6 +456,147 @@ fun GatewayScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // 3. Outgoing SIM Selection
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "৩. আউটগোয়িং কল সিম নির্বাচন (Select SIM)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFE2E8F0)
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = {
+                            availableSims = SimHelper.getAvailableSims(context)
+                            Toast.makeText(context, "সিম তালিকা রিফ্রেশ হয়েছে (${availableSims.size} টি সিম)", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("🔄 রিফ্রেশ", fontSize = 11.sp, color = Color(0xFF38BDF8))
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F172A), RoundedCornerShape(10.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    availableSims.forEach { sim ->
+                        val isSelected = selectedSimSlot == sim.slotIndex
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedSimSlot = sim.slotIndex
+                                    selectedSimSubId = sim.subscriptionId
+                                    SimHelper.saveSelectedSim(context, sim.slotIndex, sim.subscriptionId, sim.carrierName)
+                                    Toast.makeText(context, "সিম ${sim.slotIndex + 1} (${sim.carrierName}) নির্বাচন করা হয়েছে", Toast.LENGTH_SHORT).show()
+                                },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) Color(0xFF1E3A8A) else Color(0xFF1E293B),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) Color(0xFF3B82F6) else Color(0xFF334155)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isSelected) "🔘" else "⚪",
+                                    fontSize = 14.sp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "সিম ${sim.slotIndex + 1}: ${sim.carrierName}",
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) Color.White else Color(0xFFCBD5E1)
+                                        )
+                                        if (isSelected) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .background(Color(0xFF10B981), RoundedCornerShape(4.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            ) {
+                                                Text("নির্বাচিত (Active)", fontSize = 9.sp, color = Color.Black, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                    if (!sim.number.isNullOrBlank()) {
+                                        Text(
+                                            text = "নম্বর: ${sim.number}",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF94A3B8)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Auto / System Default SIM Option
+                    val isAutoSelected = selectedSimSlot == -1
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedSimSlot = -1
+                                selectedSimSubId = -1
+                                SimHelper.saveSelectedSim(context, -1, -1, "Auto")
+                                Toast.makeText(context, "স্বয়ংক্রিয় / সিস্টেম ডিফল্ট সিম সেট করা হয়েছে", Toast.LENGTH_SHORT).show()
+                            },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isAutoSelected) Color(0xFF1E3A8A) else Color(0xFF1E293B),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isAutoSelected) Color(0xFF3B82F6) else Color(0xFF334155)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isAutoSelected) "🔘" else "⚪",
+                                fontSize = 14.sp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "🔄 স্বয়ংক্রিয় / সিস্টেম ডিফল্ট সিম (Auto)",
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isAutoSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isAutoSelected) Color.White else Color(0xFFCBD5E1)
+                                )
+                                Text(
+                                    text = "ফোন সিস্টেমের ডিফল্ট কলিং প্রেফারেন্স ব্যবহার করবে",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF94A3B8)
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
