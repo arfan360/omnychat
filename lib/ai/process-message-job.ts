@@ -21,11 +21,17 @@ export async function processMessageJob(job: MessageProcessingJob) {
       conversationId: job.conversationId,
       agentId: job.agentId,
       customerMessage: job.customerMessage,
+      attachments: job.attachments,
     });
 
     for (const call of toolCalls) {
       await dispatchToolCall(job.workspaceId, job.conversationId, call);
     }
+
+    // Detect if the AI suggested a product image URL in the response
+    const imageUrlMatch = reply.match(/https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?/i);
+    const productImageUrl = imageUrlMatch ? imageUrlMatch[0] : undefined;
+    const aiAttachments = productImageUrl ? [{ type: "image", url: productImageUrl }] : [];
 
     const [savedMessage] = await db
       .insert(messages)
@@ -34,14 +40,13 @@ export async function processMessageJob(job: MessageProcessingJob) {
         conversationId: job.conversationId,
         senderType: "ai",
         content: reply,
+        attachments: aiAttachments,
         deliveryStatus: "queued",
       })
       .returning({ id: messages.id });
 
     // Deliver back out over the channel the conversation came in on.
-    // Facebook and WhatsApp are wired to real Send API calls; other
-    // channel types fall through with delivery_status staying 'queued'
-    // rather than a fabricated 'delivered'.
+    // Facebook, WhatsApp, Instagram, and Telegram support rich media & text.
     const [conv] = await db
       .select({ channelId: conversations.channelId, contactId: conversations.contactId })
       .from(conversations)
@@ -65,13 +70,13 @@ export async function processMessageJob(job: MessageProcessingJob) {
         let sendResult: { ok: true } | { ok: false; error: string } | null = null;
 
         if (channelRow.channelType === "facebook") {
-          sendResult = await sendFacebookMessage(conv.channelId, contactRow.externalContactId, reply);
+          sendResult = await sendFacebookMessage(conv.channelId, contactRow.externalContactId, reply, productImageUrl);
         } else if (channelRow.channelType === "whatsapp") {
-          sendResult = await sendWhatsAppMessage(conv.channelId, contactRow.externalContactId, reply);
+          sendResult = await sendWhatsAppMessage(conv.channelId, contactRow.externalContactId, reply, productImageUrl);
         } else if (channelRow.channelType === "instagram") {
-          sendResult = await sendInstagramMessage(conv.channelId, contactRow.externalContactId, reply);
+          sendResult = await sendInstagramMessage(conv.channelId, contactRow.externalContactId, reply, productImageUrl);
         } else if (channelRow.channelType === "telegram") {
-          sendResult = await sendTelegramMessage(conv.channelId, contactRow.externalContactId, reply);
+          sendResult = await sendTelegramMessage(conv.channelId, contactRow.externalContactId, reply, productImageUrl);
         }
 
         if (sendResult) {

@@ -666,8 +666,11 @@ class OmnichatService : Service() {
 
                     val aiReply = getAiTurnResponse(callId, customerSpeech)
                     if (aiReply.isNullOrBlank()) {
-                        log("⚠️ এআই কোনো উত্তর ফেরত দেয়নি, কল শেষ করা হচ্ছে।")
-                        break
+                        log("⚠️ এআই রেসপন্সে সাময়িক বিলম্ব, মার্জিতভাবে গ্রাহকের কথা পুনরায় জানতে চাওয়া হচ্ছে।")
+                        val retryPrompt = "জি ভাইয়া, কথাটি একটু পরিষ্কার শুনতে পারিনি। দয়া করে আর একবার বলবেন কি?"
+                        log("🤖 এআই: \"$retryPrompt\"")
+                        playVoiceSpeech(retryPrompt, callId)
+                        continue
                     }
 
                     log("🤖 এআই: \"$aiReply\"")
@@ -924,8 +927,11 @@ class OmnichatService : Service() {
 
             val aiReply = getAiTurnResponse(callId, customerSpeech)
             if (aiReply.isNullOrBlank()) {
-                log("⚠️ এআই কোনো উত্তর ফেরত দেয়নি, কল শেষ করা হচ্ছে।")
-                break
+                log("⚠️ এআই রেসপন্সে সাময়িক বিলম্ব, মার্জিতভাবে কাস্টমারের কথা পুনরায় জানতে চাওয়া হচ্ছে।")
+                val retryPrompt = "জি ভাইয়া, কথাটি একটু পরিষ্কার শুনতে পারিনি। দয়া করে আর একবার বলবেন কি?"
+                log("🤖 এআই: \"$retryPrompt\"")
+                playVoiceSpeech(retryPrompt, callId)
+                continue
             }
 
             log("🤖 এআই: \"$aiReply\"")
@@ -998,16 +1004,17 @@ class OmnichatService : Service() {
     // ----------------------------------------------------------------------------------
 
     private suspend fun playVoiceSpeech(text: String, callId: String) {
-        if (text.isBlank()) return
+        val cleanText = text.replace("*", "").replace("#", "").replace("`", "").trim()
+        if (cleanText.isBlank()) return
 
         // 1. Try server-side cloned voice synthesis (ElevenLabs owner voice clone)
-        val synthesizedPlayed = tryPlayServerClonedAudio(text)
+        val synthesizedPlayed = tryPlayServerClonedAudio(cleanText)
         if (synthesizedPlayed) {
             return
         }
 
         // 2. Fallback to local high-quality Android Text-To-Speech
-        speakWithLocalTTS(text)
+        speakWithLocalTTS(cleanText)
     }
 
     private suspend fun tryPlayServerClonedAudio(text: String): Boolean = withContext(Dispatchers.IO) {

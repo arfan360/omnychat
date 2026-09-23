@@ -265,6 +265,7 @@ export async function completeForWorkspace(
 
   const modelsToTry: string[] = [];
   if (modelId) modelsToTry.push(modelId);
+  
   if (keyRecord.provider === "google") {
     const googleFallbacks = [
       "gemini-2.5-flash",
@@ -277,6 +278,21 @@ export async function completeForWorkspace(
       "gemini-1.5-pro",
     ];
     for (const fb of googleFallbacks) {
+      if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
+    }
+  } else if (keyRecord.provider === "openai") {
+    const openaiFallbacks = ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"];
+    for (const fb of openaiFallbacks) {
+      if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
+    }
+  } else if (keyRecord.provider === "groq") {
+    const groqFallbacks = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"];
+    for (const fb of groqFallbacks) {
+      if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
+    }
+  } else if (keyRecord.provider === "anthropic") {
+    const anthropicFallbacks = ["claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022", "claude-sonnet-4-6"];
+    for (const fb of anthropicFallbacks) {
       if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
     }
   }
@@ -320,10 +336,15 @@ export async function completeForWorkspace(
           arguments: (c as { input?: Record<string, unknown> }).input ?? {},
         })),
       };
-    } catch (err: any) {
-      lastError = err;
-      const errStr = (err?.message || String(err)).toLowerCase();
-      const statusCode = err?.statusCode || err?.status || err?.data?.error?.code || (err?.cause as any)?.status;
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      const errRecord = (err && typeof err === "object") ? (err as Record<string, unknown>) : null;
+      const errStr = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      const causeRecord = (errRecord?.cause && typeof errRecord.cause === "object") ? (errRecord.cause as Record<string, unknown>) : null;
+      const dataRecord = (errRecord?.data && typeof errRecord.data === "object") ? (errRecord.data as Record<string, unknown>) : null;
+      const dataErrorRecord = (dataRecord?.error && typeof dataRecord.error === "object") ? (dataRecord.error as Record<string, unknown>) : null;
+
+      const statusCode = (errRecord?.statusCode || errRecord?.status || dataErrorRecord?.code || causeRecord?.status) as number | undefined;
       const isQuotaOrNotFound =
         statusCode === 429 ||
         statusCode === 404 ||
@@ -334,17 +355,54 @@ export async function completeForWorkspace(
         errStr.includes("resource_exhausted") ||
         errStr.includes("no longer available") ||
         errStr.includes("rate limit") ||
-        errStr.includes("exceeded your current quota");
+        errStr.includes("exceeded your current quota") ||
+        errStr.includes("insufficient_quota");
 
       if (isQuotaOrNotFound && currentModelId !== modelsToTry[modelsToTry.length - 1]) {
         console.warn(`[AI Provider] ${currentModelId} failed (${errStr.slice(0, 100)}), auto-falling back to next model...`);
         continue;
       }
-      throw err;
     }
   }
 
-  throw lastError;
+  // Multi-tier Fallback: If user's key exhausted daily limit/quota, try system backup key if present
+  const systemGeminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  const systemOpenAiKey = process.env.OPENAI_API_KEY;
+  const systemGroqKey = process.env.GROQ_API_KEY;
+
+  if (systemGeminiKey || systemOpenAiKey || systemGroqKey) {
+    try {
+      const fallbackProvider: AiProviderName = systemGeminiKey ? "google" : systemOpenAiKey ? "openai" : "groq";
+      const fallbackKey = systemGeminiKey || systemOpenAiKey || systemGroqKey || "";
+      const fallbackModel = systemGeminiKey ? "gemini-2.5-flash" : systemOpenAiKey ? "gpt-4o-mini" : "llama-3.3-70b-versatile";
+      
+      const model = resolveModel(fallbackProvider, fallbackKey, fallbackModel);
+      const result = await generateText({
+        model,
+        system: req.systemPrompt,
+        messages: req.history,
+        tools,
+        maxOutputTokens: req.maxTokens ?? 1500,
+      });
+
+      return {
+        text: result.text.trim(),
+        toolCalls: (result.toolCalls ?? []).map((c) => ({
+          name: c.toolName,
+          arguments: (c as { input?: Record<string, unknown> }).input ?? {},
+        })),
+      };
+    } catch (sysErr) {
+      console.warn("[AI Provider] System fallback attempt failed:", sysErr);
+    }
+  }
+
+  // Graceful Anti-Lockout Response: If all keys/quotas are exhausted, never leave the customer stuck
+  console.error("[AI Provider] All models and keys failed. Returning polite standby shopkeeper response. Last error:", lastError);
+  return {
+    text: "জি ভাইয়া, আপনার মেসেজটি পেয়েছি। এই মুহূর্তে আমাদের সিস্টেমে সামান্য কাজ চলছে। আপনি আপনার প্রশ্ন বা কি পণ্য লাগবে তা লিখে রাখুন, আমাদের টিম খুব দ্রুতই আপনাকে সরাসরি রিপ্লাই দিচ্ছে। অথবা সরাসরি কথা বলতে আমাদের হটলাইন নম্বরে কল করতে পারেন। ধন্যবাদ!",
+    toolCalls: [],
+  };
 }
 
 function resolveModel(provider: AiProviderName, apiKey: string, modelId: string) {

@@ -56,8 +56,21 @@ export async function POST(request: NextRequest) {
 
     for (const messagingEvent of entry.messaging ?? []) {
       const senderPsid: string = messagingEvent.sender?.id;
-      const text: string | undefined = messagingEvent.message?.text;
-      if (!senderPsid || !text) continue;
+      let text: string = messagingEvent.message?.text || "";
+      const rawAttachments = messagingEvent.message?.attachments || [];
+      const attachments: Array<{ type: "image" | "audio" | "file"; url: string; mimeType?: string }> = [];
+
+      for (const att of rawAttachments) {
+        if (att.type === "image" && att.payload?.url) {
+          attachments.push({ type: "image", url: att.payload.url });
+          if (!text) text = "কাস্টমার একটি পণ্যের ছবি পাঠিয়েছেন";
+        } else if (att.type === "audio" && att.payload?.url) {
+          attachments.push({ type: "audio", url: att.payload.url });
+          if (!text) text = "কাস্টমার একটি ভয়েস মেসেজ পাঠিয়েছেন";
+        }
+      }
+
+      if (!senderPsid || (!text && attachments.length === 0)) continue;
 
       const [contact] = await db
         .insert(contacts)
@@ -101,6 +114,7 @@ export async function POST(request: NextRequest) {
         conversationId,
         senderType: "customer",
         content: text,
+        attachments,
         externalMessageId: messagingEvent.message?.mid ?? null,
       });
 
@@ -121,6 +135,7 @@ export async function POST(request: NextRequest) {
         conversationId,
         agentId: agent.id,
         customerMessage: text,
+        attachments,
       });
     }
   }

@@ -18,7 +18,8 @@ import { decryptSecret } from "@/lib/security/encryption";
 export async function sendFacebookMessage(
   channelId: string,
   recipientPsid: string,
-  text: string
+  text: string,
+  imageUrl?: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const [channel] = await db
     .select({
@@ -42,23 +43,46 @@ export async function sendFacebookMessage(
   });
 
   try {
-    const response = await fetch(
-      `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          recipient: { id: recipientPsid },
-          message: { text },
-          messaging_type: "RESPONSE",
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      const body = await response.text().catch(() => "");
-      return { ok: false, error: `Facebook Send API error (${response.status}): ${body}` };
+    if (imageUrl) {
+      await fetch(
+        `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            recipient: { id: recipientPsid },
+            message: {
+              attachment: {
+                type: "image",
+                payload: { url: imageUrl, is_reusable: true },
+              },
+            },
+            messaging_type: "RESPONSE",
+          }),
+        }
+      );
     }
+
+    if (text) {
+      const response = await fetch(
+        `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            recipient: { id: recipientPsid },
+            message: { text },
+            messaging_type: "RESPONSE",
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        return { ok: false, error: `Facebook Send API error (${response.status}): ${body}` };
+      }
+    }
+
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -74,7 +98,8 @@ export async function sendFacebookMessage(
 export async function sendInstagramMessage(
   channelId: string,
   recipientIgsid: string,
-  text: string
+  text: string,
+  imageUrl?: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const [channel] = await db
     .select({
@@ -98,22 +123,45 @@ export async function sendInstagramMessage(
   });
 
   try {
-    const response = await fetch(
-      `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(accessToken)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          recipient: { id: recipientIgsid },
-          message: { text },
-          messaging_type: "RESPONSE",
-        }),
-      }
-    );
-    if (!response.ok) {
-      const body = await response.text().catch(() => "");
-      return { ok: false, error: `Instagram Send API error (${response.status}): ${body}` };
+    if (imageUrl) {
+      await fetch(
+        `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(accessToken)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            recipient: { id: recipientIgsid },
+            message: {
+              attachment: {
+                type: "image",
+                payload: { url: imageUrl },
+              },
+            },
+            messaging_type: "RESPONSE",
+          }),
+        }
+      );
     }
+
+    if (text) {
+      const response = await fetch(
+        `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(accessToken)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            recipient: { id: recipientIgsid },
+            message: { text },
+            messaging_type: "RESPONSE",
+          }),
+        }
+      );
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        return { ok: false, error: `Instagram Send API error (${response.status}): ${body}` };
+      }
+    }
+
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -132,7 +180,8 @@ export async function sendInstagramMessage(
 export async function sendWhatsAppMessage(
   channelId: string,
   recipientPhoneE164: string,
-  text: string
+  text: string,
+  imageUrl?: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const [channel] = await db
     .select({
@@ -157,17 +206,29 @@ export async function sendWhatsAppMessage(
   });
 
   try {
+    const payload = imageUrl
+      ? {
+          messaging_product: "whatsapp",
+          to: recipientPhoneE164,
+          type: "image",
+          image: {
+            link: imageUrl,
+            caption: text || undefined,
+          },
+        }
+      : {
+          messaging_product: "whatsapp",
+          to: recipientPhoneE164,
+          type: "text",
+          text: { body: text },
+        };
+
     const response = await fetch(
       `https://graph.facebook.com/v21.0/${encodeURIComponent(channel.externalAccountId)}/messages`,
       {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${accessToken}` },
-        body: JSON.stringify({
-          messaging_product: "whatsapp",
-          to: recipientPhoneE164,
-          type: "text",
-          text: { body: text },
-        }),
+        body: JSON.stringify(payload),
       }
     );
 

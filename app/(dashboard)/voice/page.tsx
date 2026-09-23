@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { db } from "@/db";
 import { workspaceMembers } from "@/db/schema.core";
 import { aiAgents } from "@/db/schema.ai";
-import { aiCallSchedules, aiCallingDevices, aiCalls, aiPhoneNumbers } from "@/db/schema.voice";
+import { aiCallSchedules, aiCallingDevices, aiCalls, aiPhoneNumbers, aiVoiceContacts } from "@/db/schema.voice";
 import { contacts } from "@/db/schema.channels";
 import { eq, and, desc } from "drizzle-orm";
 import { getCallingSettings, getDevicesLiveStatus } from "@/lib/voice/scheduler";
@@ -11,6 +11,7 @@ import VoicePageHeader from "./VoicePageHeader";
 import BusinessPhoneNumberCard from "./BusinessPhoneNumberCard";
 import AutomaticCallingToggle from "./AutomaticCallingToggle";
 import DeviceStatusBar from "./DeviceStatusBar";
+import VoiceContactsPanel, { type VoiceContact } from "./VoiceContactsPanel";
 import ScheduleCallForm from "./ScheduleCallForm";
 import ScheduledCallsList from "./ScheduledCallsList";
 import RecentCallsList from "./RecentCallsList";
@@ -122,6 +123,37 @@ export default async function VoicePage() {
     .where(eq(aiPhoneNumbers.workspaceId, workspaceId))
     .limit(1);
 
+  // 7. Saved Voice Contacts (for Voice Dispatcher: "রাকিব ভাইকে কল দাও")
+  const rawContacts = await db
+    .select({
+      id: aiVoiceContacts.id,
+      name: aiVoiceContacts.name,
+      phoneNumber: aiVoiceContacts.phoneNumber,
+      aliases: aiVoiceContacts.aliases,
+      relationship: aiVoiceContacts.relationship,
+      notes: aiVoiceContacts.notes,
+      preferredCallingMode: aiVoiceContacts.preferredCallingMode,
+      preferredDeviceId: aiVoiceContacts.preferredDeviceId,
+      deviceName: aiCallingDevices.deviceName,
+      callCount: aiVoiceContacts.callCount,
+      lastCalledAt: aiVoiceContacts.lastCalledAt,
+      createdAt: aiVoiceContacts.createdAt,
+      updatedAt: aiVoiceContacts.updatedAt,
+    })
+    .from(aiVoiceContacts)
+    .leftJoin(aiCallingDevices, eq(aiVoiceContacts.preferredDeviceId, aiCallingDevices.id))
+    .where(eq(aiVoiceContacts.workspaceId, workspaceId))
+    .orderBy(desc(aiVoiceContacts.lastCalledAt), desc(aiVoiceContacts.createdAt))
+    .limit(50);
+
+  const initialVoiceContacts: VoiceContact[] = rawContacts.map((c) => ({
+    ...c,
+    aliases: c.aliases ?? [],
+    lastCalledAt: c.lastCalledAt ? c.lastCalledAt.toISOString() : null,
+    createdAt: c.createdAt.toISOString(),
+    updatedAt: c.updatedAt.toISOString(),
+  }));
+
   return (
     <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-6">
       {/* Header */}
@@ -136,27 +168,32 @@ export default async function VoicePage() {
       {/* Calling Devices & Availability Monitor */}
       <DeviceStatusBar devices={devices} />
 
+      {/* AI Voice Dispatcher ("রাকিব ভাইকে কল দাও") & Browser Voice Tester */}
+      <div className="p-5 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xs space-y-3">
+        <div>
+          <h3 className="text-base font-bold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
+            <span>⚡</span>
+            <span>এআই ভয়েস ডিসপ্যাচার ও লাইভ ভয়েস টেস্টার (AI Voice Dispatcher)</span>
+          </h3>
+          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            মুখে বলুন বা টাইপ করুন &ldquo;রাকিব ভাইকে কল দাও&rdquo; — এআই সেভ করা কন্টাক্ট থেকে নম্বর খুঁজে স্বয়ংক্রিয়ভাবে কল ডায়াল করবে।
+          </p>
+        </div>
+        <VoiceWidget />
+      </div>
+
+      {/* Voice Contacts Directory Panel */}
+      <VoiceContactsPanel initialContacts={initialVoiceContacts} />
+
       {/* Schedule AI Call Form (Extended with 3 Calling Modes & Device Selection) */}
       <ScheduleCallForm devices={devices} agents={agents} />
 
       {/* Scheduled Call Queue Table */}
       <ScheduledCallsList schedules={schedules} />
 
-      {/* Live Browser Mic Tester (Free-first Browser MVP preserved) */}
-      <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xs space-y-3">
-        <div>
-          <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-100">
-            Live Browser Voice Tester (Computer MVP)
-          </h3>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400">
-            Test your central AI agent live in real time using your computer microphone and speakers (Free Web Speech API).
-          </p>
-        </div>
-        <VoiceWidget />
-      </div>
-
       {/* Recent Calls & Transcripts History */}
       <RecentCallsList calls={calls} />
     </div>
   );
 }
+

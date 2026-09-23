@@ -9,9 +9,18 @@ import { z } from "zod";
 
 const WidgetChatSchema = z.object({
   workspaceId: z.string().uuid(),
-  message: z.string().min(1).max(2000),
+  message: z.string().max(2000).optional().default(""),
   conversationId: z.string().uuid().optional(),
   customerName: z.string().optional(),
+  attachments: z
+    .array(
+      z.object({
+        type: z.enum(["image", "audio", "file"]),
+        url: z.string(),
+        mimeType: z.string().optional(),
+      })
+    )
+    .optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -21,7 +30,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  const { workspaceId, message: customerText, customerName } = parsed.data;
+  const { workspaceId, message: rawCustomerText, customerName, attachments = [] } = parsed.data;
+  const customerText = rawCustomerText.trim() || (attachments.length > 0 ? "কাস্টমার একটি ছবি পাঠিয়েছেন" : "");
+
+  if (!customerText && attachments.length === 0) {
+    return NextResponse.json({ error: "Message or attachment required" }, { status: 400 });
+  }
 
   // Validate workspace
   const [workspace] = await db
@@ -113,6 +127,7 @@ export async function POST(req: NextRequest) {
     conversationId,
     senderType: "customer",
     content: customerText,
+    attachments,
     deliveryStatus: "delivered",
   });
 
@@ -124,11 +139,17 @@ export async function POST(req: NextRequest) {
       conversationId,
       agentId: agent.id,
       customerMessage: customerText,
+      attachments,
     });
     aiReplyText = aiResult.reply;
   } catch {
     aiReplyText = `ধন্যবাদ আপনার বার্তার জন্য। আমরা শীঘ্রই আপনার সাথে যোগাযোগ করব।`;
   }
+
+  // Detect if AI provided or recommended a product image
+  const imgMatch = aiReplyText.match(/https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?/i);
+  const productImageUrl = imgMatch ? imgMatch[0] : undefined;
+  const aiAttachments = productImageUrl ? [{ type: "image", url: productImageUrl }] : [];
 
   // Save AI message
   await db.insert(messages).values({
@@ -136,6 +157,7 @@ export async function POST(req: NextRequest) {
     conversationId,
     senderType: "ai",
     content: aiReplyText,
+    attachments: aiAttachments,
     deliveryStatus: "delivered",
   });
 
@@ -149,5 +171,7 @@ export async function POST(req: NextRequest) {
     ok: true,
     conversationId,
     reply: aiReplyText,
+    imageUrl: productImageUrl,
+    attachments: aiAttachments,
   });
 }

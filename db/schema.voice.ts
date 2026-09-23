@@ -184,3 +184,27 @@ export const aiCallMessages = pgTable("ai_call_messages", {
   callIdx: index("ai_call_messages_call_idx").on(table.callId, table.createdAt),
   workspaceIdx: index("ai_call_messages_workspace_idx").on(table.workspaceId),
 }));
+
+/**
+ * AI Voice Contacts directory for AI Voice Dispatcher ("রাকিব ভাইকে কল দাও").
+ * Maps colloquial names/aliases ("রাকিব ভাই", "মামা", "Rakib vai") to phone numbers (+8801XXXXXXXXX).
+ */
+export const aiVoiceContacts = pgTable("ai_voice_contacts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  workspaceId: uuid("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  name: text("name").notNull(), // display name, e.g. "রাকিব ভাই"
+  phoneNumber: text("phone_number").notNull(), // E.164 or local phone number e.g. "+8801712345678" or "01712345678"
+  aliases: text("aliases").array().notNull().default([]), // ["রাকিব", "rakib", "rakib vai"]
+  relationship: text("relationship"), // e.g. "brother", "friend", "colleague", "client"
+  notes: text("notes"),
+  preferredCallingMode: callingModeEnum("preferred_calling_mode").notNull().default("android"),
+  preferredDeviceId: uuid("preferred_device_id").references(() => aiCallingDevices.id, { onDelete: "set null" }),
+  callCount: integer("call_count").notNull().default(0),
+  lastCalledAt: timestamp("last_called_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  workspaceIdx: index("ai_voice_contacts_workspace_idx").on(table.workspaceId),
+  nameIdx: index("ai_voice_contacts_name_idx").on(table.workspaceId, table.name),
+}));
+

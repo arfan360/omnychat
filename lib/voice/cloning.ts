@@ -84,8 +84,12 @@ export async function cloneOwnerVoice(params: CloneVoiceParams): Promise<CloneVo
  * 1. ElevenLabs Instant Voice Cloning (if ELEVENLABS_API_KEY is configured with custom voiceId)
  * 2. High-Clarity Bengali/English Neural Voice Synthesis (Zero-configuration, studio-quality MP3 streaming)
  */
+import { cleanVoiceText } from "@/lib/ai/text-cleaner";
+
 export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer | null> {
   const apiKey = params.apiKey || process.env.ELEVENLABS_API_KEY;
+  const textToSpeak = cleanVoiceText(params.text);
+  if (!textToSpeak) return null;
 
   // 1. ElevenLabs (if configured with real key)
   if (apiKey && params.voiceId && !params.voiceId.startsWith("owner_clone_") && !params.voiceId.startsWith("custom:") && params.voiceId !== "default") {
@@ -100,7 +104,7 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
             "Accept": "audio/mpeg",
           },
           body: JSON.stringify({
-            text: params.text,
+            text: textToSpeak,
             model_id: "eleven_multilingual_v2",
             voice_settings: {
               stability: 0.5,
@@ -128,7 +132,7 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
 
   // 2. High-Clarity Studio Quality Neural Voice (Bengali & English)
   try {
-    const cleanText = params.text.trim();
+    const cleanText = textToSpeak;
     if (!cleanText) return null;
 
     // Detect if primary text is Bengali or English

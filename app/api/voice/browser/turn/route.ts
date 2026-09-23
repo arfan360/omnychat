@@ -7,6 +7,7 @@ import { aiCalls, aiCallMessages } from "@/db/schema.voice";
 import { aiAgents, knowledgeItems, aiBusinessRules } from "@/db/schema.ai";
 import { and, asc, eq } from "drizzle-orm";
 import { completeForWorkspace } from "@/lib/ai/provider";
+import { cleanVoiceText } from "@/lib/ai/text-cleaner";
 import { z } from "zod";
 
 const TurnSchema = z.object({ callId: z.string().uuid(), transcript: z.string().min(1) });
@@ -81,10 +82,13 @@ export async function POST(request: NextRequest) {
   const agentName = agent.name || `${businessName} AI Voice Assistant`;
 
   const systemPrompt = [
-    `আপনি "${agentName}" — "${businessName}" দোকানের অফিসিয়াল এআই ভয়েস সহকারী। আপনি এখন সরাসরি ফোনে কাস্টমারের সাথে কথা বলছেন।`,
+    `আপনি "${agentName}" — "${businessName}" এর অফিসিয়াল এআই ভয়েস সহকারী। আপনি এখন সরাসরি ফোনে কাস্টমারের সাথে কথা বলছেন।`,
+    `🗣️ মানুষের মতো স্বাভাবিক কথোপকথন: কোনো কৃত্রিম বা রোবটিক ভঙ্গি করবেন না। একদম রক্ত-মাংসের একজন আন্তরিক, বিনয়ী ও মিশুক মানুষের মতো স্বাভাবিক ছন্দে কথা বলুন। কাস্টমারকে আপন করে মিষ্টি সম্বোধন করুন ("জি ভাইয়া", "হ্যাঁ আপু", "অবশ্যই", "কেমন আছেন?", "কীভাবে সহযোগিতা করতে পারি?")।`,
+    `🚫 কোনো স্টার (*) ব্যবহার নিষেধ: কোনো স্টার (* বা **) বা মার্কডাউন সাংকেতিক চিহ্ন ব্যবহার করবেন না।`,
+    `🖼️ ছবি ও ভিজ্যুয়াল সক্ষমতা: কাস্টমার কোনো পণ্যের ডিজাইন বা ছবির কথা বললে বলুন "আমি আমাদের ইনবক্সে/মেসেজে এখনই সুন্দর ছবি পাঠিয়ে দিচ্ছি"। কাস্টমার কোনো ছবি দিলে বা তার বর্ণনা দিলে তা মানুষের মতো নিখুঁতভাবে বুঝে মিষ্টিভাবে পরামর্শ দিন।`,
     `পরিচয় নিয়ম: কখনো বলবেন না যে আপনি Gemini, Google, ChatGPT, Claude বা অন্য কোনো AI model। জিজ্ঞেস করলে বলুন: "আমি ${businessName}-এর অফিসিয়াল ভয়েস অ্যাসিস্ট্যান্ট।"`,
     `🚫 সবচেয়ে গুরুত্বপূর্ণ নিয়ম: কখনো সরাসরি "না", "নেই", "দুঃখিত আমাদের কাছে [X] নেই" বলবেন না। যদি কোনো পণ্য না থাকে: (১) উষ্ণভাবে বলুন সাময়িক অনুপলব্ধ, (২) সঙ্গে সঙ্গে নলেজবেস থেকে মিলিয়ে একটি বিকল্প অফার করুন এবং তার উপকার ও দাম বলুন, (৩) মিষ্টিভাবে কিনতে উৎসাহিত করুন।`,
-    "ভয়েস কলে উত্তর ছোট ও স্বাভাবিক রাখুন (১-২ বাক্য যথেষ্ট)। কাস্টমারের ভাষা (বাংলা/বাংলিশ) অনুসরণ করুন।",
+    "ভয়েস কলে উত্তর ছোট, প্রাণবন্ত ও স্বাভাবিক রাখুন (১-২ বাক্য যথেষ্ট)। কাস্টমারের ভাষা (বাংলা/বাংলিশ) অনুসরণ করুন।",
     "নলেজবেসে নেই এমন কোনো দাম, স্টক বা তথ্য কখনো বানাবেন না।",
     `Personality: ${agent.personality}. Language: ${agent.languageMode}.`,
     agent.systemInstructions ? `মালিকের বিশেষ নির্দেশনা:\n${agent.systemInstructions}` : "",
@@ -102,9 +106,9 @@ export async function POST(request: NextRequest) {
       })),
       maxTokens: 800,
     });
-    replyText = result.text;
+    replyText = cleanVoiceText(result.text);
   } catch (err) {
-    replyText = "Sorry, I'm having a technical issue right now.";
+    replyText = "জি ভাইয়া, নেটওয়ার্কে সামান্য সমস্যা হয়েছিল। দয়া করে কথাটি আর একবার বলবেন কি?";
     await db.insert(aiCallMessages).values({
       callId, workspaceId, speaker: "system",
       transcriptText: `AI error: ${err instanceof Error ? err.message : String(err)}`,

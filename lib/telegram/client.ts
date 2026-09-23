@@ -46,7 +46,8 @@ export async function getTelegramCredentials(channelId: string): Promise<Telegra
 export async function sendTelegramMessage(
   channelId: string,
   chatId: string,
-  text: string
+  text: string,
+  imageUrl?: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   let botToken: string;
   try {
@@ -56,10 +57,15 @@ export async function sendTelegramMessage(
   }
 
   try {
-    const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    const endpoint = imageUrl ? "sendPhoto" : "sendMessage";
+    const payload = imageUrl
+      ? { chat_id: chatId, photo: imageUrl, caption: text }
+      : { chat_id: chatId, text };
+
+    const response = await fetch(`https://api.telegram.org/bot${botToken}/${endpoint}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text }),
+      body: JSON.stringify(payload),
     });
     if (!response.ok) {
       const body = await response.text().catch(() => "");

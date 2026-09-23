@@ -63,8 +63,27 @@ export async function POST(request: NextRequest) {
 
       for (const waMessage of value.messages ?? []) {
         const senderPhone: string | undefined = waMessage.from;
-        const text: string | undefined = waMessage.text?.body;
-        if (!senderPhone || !text) continue; // Non-text messages (media/location/etc.) not handled yet.
+        let text: string = waMessage.text?.body || "";
+        const attachments: Array<{ type: "image" | "audio" | "file"; url: string; mimeType?: string }> = [];
+
+        if (waMessage.type === "image" && waMessage.image) {
+          text = waMessage.image.caption || text || "কাস্টমার একটি ছবি পাঠিয়েছেন";
+          attachments.push({
+            type: "image",
+            url: waMessage.image.id ? `whatsapp:media:${waMessage.image.id}` : "",
+            mimeType: waMessage.image.mime_type,
+          });
+        } else if ((waMessage.type === "audio" || waMessage.type === "voice") && (waMessage.audio || waMessage.voice)) {
+          const audioObj = waMessage.audio || waMessage.voice;
+          text = text || "কাস্টমার একটি ভয়েস মেসেজ পাঠিয়েছেন";
+          attachments.push({
+            type: "audio",
+            url: audioObj.id ? `whatsapp:media:${audioObj.id}` : "",
+            mimeType: audioObj.mime_type,
+          });
+        }
+
+        if (!senderPhone || (!text && attachments.length === 0)) continue;
 
         const contactProfile = (value.contacts ?? []).find((c: { wa_id: string }) => c.wa_id === senderPhone);
 
@@ -115,6 +134,7 @@ export async function POST(request: NextRequest) {
           conversationId,
           senderType: "customer",
           content: text,
+          attachments,
           externalMessageId: waMessage.id ?? null,
         });
 
@@ -135,6 +155,7 @@ export async function POST(request: NextRequest) {
           conversationId,
           agentId: agent.id,
           customerMessage: text,
+          attachments,
         });
       }
     }

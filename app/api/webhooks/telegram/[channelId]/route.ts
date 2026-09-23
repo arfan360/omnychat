@@ -56,10 +56,28 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const update = await request.json();
   const message = update.message;
   const senderChatId: string | undefined = message?.chat?.id?.toString();
-  const text: string | undefined = message?.text;
+  let text: string = message?.text || message?.caption || "";
+  const attachments: Array<{ type: "image" | "audio" | "file"; url: string; mimeType?: string }> = [];
 
-  if (!senderChatId || !text) {
-    return NextResponse.json({ received: true }); // non-text update (photo, sticker, etc.) — not handled yet
+  if (Array.isArray(message?.photo) && message.photo.length > 0) {
+    const largestPhoto = message.photo[message.photo.length - 1];
+    attachments.push({
+      type: "image",
+      url: `telegram:file:${largestPhoto.file_id}`,
+    });
+    if (!text) text = "কাস্টমার একটি পণ্যের ছবি পাঠিয়েছেন";
+  } else if (message?.voice || message?.audio) {
+    const audioObj = message.voice || message.audio;
+    attachments.push({
+      type: "audio",
+      url: `telegram:file:${audioObj.file_id}`,
+      mimeType: audioObj.mime_type,
+    });
+    if (!text) text = "কাস্টমার একটি ভয়েস মেসেজ পাঠিয়েছেন";
+  }
+
+  if (!senderChatId || (!text && attachments.length === 0)) {
+    return NextResponse.json({ received: true });
   }
 
   const [contact] = await db
@@ -108,6 +126,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     conversationId,
     senderType: "customer",
     content: text,
+    attachments,
     externalMessageId: message.message_id?.toString() ?? null,
   });
 
@@ -126,6 +145,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         conversationId,
         agentId: agent.id,
         customerMessage: text,
+        attachments,
       });
     }
   }

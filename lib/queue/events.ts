@@ -17,11 +17,18 @@
  * end-to-end without a live queue provider. It must be switched to real
  * QStash (or an equivalent) before production.
  */
+export interface MessageAttachment {
+  type: "image" | "audio" | "file";
+  url: string;
+  mimeType?: string;
+}
+
 export interface MessageProcessingJob {
   workspaceId: string;
   conversationId: string;
   agentId: string;
   customerMessage: string;
+  attachments?: MessageAttachment[];
 }
 
 export async function enqueueMessageProcessing(job: MessageProcessingJob): Promise<void> {

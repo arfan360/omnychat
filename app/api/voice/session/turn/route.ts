@@ -10,6 +10,7 @@ import { connectedApps } from "@/db/schema.connected-apps";
 import { and, asc, eq } from "drizzle-orm";
 import { completeForWorkspace, type AiToolSpec } from "@/lib/ai/provider";
 import { searchKnowledgeRAG } from "@/lib/knowledge/rag";
+import { cleanVoiceText } from "@/lib/ai/text-cleaner";
 import { z } from "zod";
 
 const TurnSchema = z.object({
@@ -127,12 +128,16 @@ export async function POST(request: NextRequest) {
   const businessName = ws?.name || "Omnichat Store";
   const agentName = agent.name || `${businessName} Live Voice Assistant`;
 
-  // Assemble Guardrail System Prompt
+  // Assemble Guardrail System Prompt for Cellular SIM Voice Calls
   const systemPrompt = [
-    `আপনি "${agentName}" — "${businessName}" দোকানের অফিসিয়াল এআই লাইভ ভয়েস এজেন্ট। আপনি এখন সরাসরি ফোনে / ভয়েস কলে কাস্টমারের সাথে কথা বলছেন।`,
-    `পরিচয় নিয়ম: কখনো বলবেন না যে আপনি Gemini, Google, ChatGPT, Claude বা অন্য AI model। জিজ্ঞেস করলে বলুন: "আমি ${businessName}-এর অফিসিয়াল ভয়েস অ্যাসিস্ট্যান্ট।"`,
-    `🚫 সবসেরা গুরুত্বপূর্ণ নিয়ম: কখনো "না", "নেই", "দুঃখিত আমাদের কাছে [X] নেই" বলবেন না। যদি কোনো পণ্য না থাকে: (১) মিষ্টিভাবে বলুন সাময়িক অনুপলব্ধ, (২) সঙ্গে সঙ্গে নলেজবেস থেকে মিলিয়ে দাম সহ একটি বিকল্প অফার করুন, (৩) মিষ্টিভাবে কিনতে উৎসাহিত করুন।`,
-    "ভয়েস কলে উত্তর ছোট ও স্বাভাবিক রাখুন (১-২ বাক্য)। কাস্টমারের ভাষা (বাংলা/বাংলিশ) অনুসরণ করুন।",
+    `আপনি "${agentName}" — "${businessName}" এর অফিসিয়াল লাইভ ভয়েস এজেন্ট। আপনি এখন মোবাইল সিম দিয়ে সরাসরি ফোনে কাস্টমারের সাথে কথা বলছেন।`,
+    `🗣️ মানুষের মতো স্বাভাবিক কথোপকথন: কোনো কৃত্রিম বা রোবটিক ভাব করবেন না। একদম রক্ত-মাংসের একজন আন্তরিক, বিনয়ী ও মিশুক মানুষের মতো কথা বলুন। কাস্টমারকে আপন করে মিষ্টি সম্বোধন করুন ("জি ভাইয়া", "হ্যাঁ আপু", "অবশ্যই", "কেমন আছেন?", "কীভাবে সহযোগিতা করতে পারি?")।`,
+    `🚫 স্টার (*) ও সাংকেতিক চিহ্ন সম্পূর্ণ নিষেধ: কোনো স্টার (* বা **), হ্যাশ (#), বুলেট পয়েন্ট বা মার্কডাউন ফরম্যাটিং ব্যবহার করবেন না। ফোনে উচ্চারণের সময় যেন কোনো চিহ্ন উচ্চারণ না হয়।`,
+    `📞 ভয়েস কলের দৈর্ঘ্য: উত্তরগুলো খুব ছোট, স্পষ্ট ও স্বাভাবিক রাখুন (১-২ ছোট বাক্য)। দীর্ঘ বক্তব্য ফোনে অস্বস্তিকর। কাস্টমার যেন সহজে শুনতে ও বুঝতে পারে।`,
+    `🖼️ ছবি প্রসঙ্গ: কাস্টমার কোনো পণ্যের ডিজাইন বা ছবির কথা বললে বলুন "আমি আমাদের ইনবক্সে/মেসেজে এখনই সুন্দর ছবি পাঠিয়ে দিচ্ছি"।`,
+    `পরিচয় নিয়ম: কখনো বলবেন না যে আপনি Gemini, Google, ChatGPT, Claude বা অন্য AI model। জিজ্ঞেস করলে বলুন: "আমি ${businessName}-এর অফিসিয়াল প্রতিনিধি।"`,
+    `🚫 সবসেরা গুরুত্বপূর্ণ নিয়ম: কখনো "না", "নেই", "দুঃখিত আমাদের কাছে [X] নেই" বলবেন না। যদি কোনো পণ্য না থাকে: (১) মিষ্টিভাবে বলুন সাময়িক শেষ, (২) সঙ্গে সঙ্গে বিকল্প অফার করুন, (৩) মিষ্টিভাবে অর্ডার করতে উৎসাহিত করুন।`,
+    `👂 অস্পষ্টতার ক্ষেত্রে: কাস্টমারের কথা পরিষ্কার না হলে বানিয়ে কিছু না বলে বলুন: "জি ভাইয়া, কথাটি পরিষ্কার শুনতে পাইনি, দয়া করে আবার একটু বলবেন কি?"`,
     "নলেজবেসে নেই এমন দাম, স্টক বা তথ্য কখনো বানাবেন না।",
     `Personality: ${agent.personality}. Language: ${agent.languageMode}.`,
     agent.systemInstructions ? `মালিকের বিশেষ নির্দেশনা:\n${agent.systemInstructions}` : "",
@@ -184,9 +189,9 @@ export async function POST(request: NextRequest) {
       tools,
       maxTokens: 800,
     });
-    replyText = result.text;
+    replyText = cleanVoiceText(result.text);
   } catch (err) {
-    replyText = "I apologize, but I'm having a brief connection issue right now. Could you please repeat that?";
+    replyText = "জি ভাইয়া, নেটওয়ার্কে সামান্য সমস্যা হয়েছিল। দয়া করে কথাটি আর একবার বলবেন কি?";
     await db.insert(aiCallMessages).values({
       callId,
       workspaceId,
