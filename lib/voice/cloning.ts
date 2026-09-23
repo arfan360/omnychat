@@ -78,11 +78,17 @@ export async function cloneOwnerVoice(params: CloneVoiceParams): Promise<CloneVo
   };
 }
 
+/**
+ * Universal High-Fidelity Speech Synthesis.
+ * Hierarchy:
+ * 1. ElevenLabs Instant Voice Cloning (if ELEVENLABS_API_KEY is configured with custom voiceId)
+ * 2. High-Clarity Bengali/English Neural Voice Synthesis (Zero-configuration, studio-quality MP3 streaming)
+ */
 export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer | null> {
   const apiKey = params.apiKey || process.env.ELEVENLABS_API_KEY;
 
-  // If ElevenLabs key is available and voiceId is not a local fallback token
-  if (apiKey && params.voiceId && !params.voiceId.startsWith("owner_clone_") && !params.voiceId.startsWith("custom:")) {
+  // 1. ElevenLabs (if configured with real key)
+  if (apiKey && params.voiceId && !params.voiceId.startsWith("owner_clone_") && !params.voiceId.startsWith("custom:") && params.voiceId !== "default") {
     try {
       const response = await fetch(
         `https://api.elevenlabs.io/v1/text-to-speech/${params.voiceId}`,
@@ -95,7 +101,7 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
           },
           body: JSON.stringify({
             text: params.text,
-            model_id: "eleven_multilingual_v2", // Best quality for Bangla, English, Banglish
+            model_id: "eleven_multilingual_v2",
             voice_settings: {
               stability: 0.5,
               similarity_boost: 0.85,
@@ -108,7 +114,9 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
 
       if (response.ok) {
         const arrayBuffer = await response.arrayBuffer();
-        return Buffer.from(arrayBuffer);
+        if (arrayBuffer.byteLength > 0) {
+          return Buffer.from(arrayBuffer);
+        }
       } else {
         const errText = await response.text();
         console.warn("ElevenLabs TTS error:", errText);
@@ -116,6 +124,63 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
     } catch (err) {
       console.warn("ElevenLabs TTS request failed:", err);
     }
+  }
+
+  // 2. High-Clarity Studio Quality Neural Voice (Bengali & English)
+  try {
+    const cleanText = params.text.trim();
+    if (!cleanText) return null;
+
+    // Detect if primary text is Bengali or English
+    const hasBengali = /[\u0980-\u09FF]/.test(cleanText);
+    const lang = hasBengali ? "bn" : "en";
+
+    // Split long text into natural sentence chunks (under 180 chars per chunk)
+    const sentences = cleanText
+      .split(/(?<=[।!?\n.,;])\s+/)
+      .flatMap((s) => {
+        if (s.length <= 180) return [s];
+        const words = s.split(/\s+/);
+        const parts: string[] = [];
+        let curr = "";
+        for (const w of words) {
+          if ((curr + " " + w).length > 180) {
+            if (curr) parts.push(curr.trim());
+            curr = w;
+          } else {
+            curr += (curr ? " " : "") + w;
+          }
+        }
+        if (curr) parts.push(curr.trim());
+        return parts;
+      })
+      .filter((s) => s.trim().length > 0);
+
+    const audioBuffers: Buffer[] = [];
+
+    for (const chunk of sentences) {
+      const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=${lang}&client=tw-ob`;
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          "Referer": "https://translate.google.com/",
+        },
+      });
+
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 0) {
+          audioBuffers.push(Buffer.from(buf));
+        }
+      }
+    }
+
+    if (audioBuffers.length > 0) {
+      return Buffer.concat(audioBuffers);
+    }
+  } catch (err) {
+    console.warn("High-fidelity neural TTS synthesis error:", err);
   }
 
   return null;

@@ -61,17 +61,15 @@ export async function POST(req: NextRequest) {
     voiceId = agent?.voiceId || "";
   }
 
-  if (voiceId) {
-    const audioBuffer = await synthesizeSpeech({ text, voiceId });
-    if (audioBuffer) {
-      return new NextResponse(new Uint8Array(audioBuffer), {
-        headers: {
-          "Content-Type": "audio/mpeg",
-          "Content-Length": audioBuffer.length.toString(),
-          "Cache-Control": "public, max-age=3600",
-        },
-      });
-    }
+  const audioBuffer = await synthesizeSpeech({ text, voiceId: voiceId || "default" });
+  if (audioBuffer) {
+    return new NextResponse(new Uint8Array(audioBuffer), {
+      headers: {
+        "Content-Type": "audio/mpeg",
+        "Content-Length": audioBuffer.length.toString(),
+        "Cache-Control": "public, max-age=3600",
+      },
+    });
   }
 
   // Fallback to client-side speech synthesis

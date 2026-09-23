@@ -465,8 +465,6 @@ class OmnichatService : Service() {
             } catch (e: Throwable) { null }
         } else null
 
-        val audioBridge = AudioBridge()
-
         try {
             reportJobStatus(jobId, callId, "initiating", 0)
 
@@ -492,21 +490,19 @@ class OmnichatService : Service() {
             reportJobStatus(jobId, callId, "ringing", 0)
             delay(5_000)
 
-            // 3. Audio routing & Echo cancellation
+            // 3. Audio routing & In-call communication mode with Speakerphone ON
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
                     audioManager.requestAudioFocus(focusRequest)
                 }
-                audioManager.mode = AudioManager.MODE_IN_CALL
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
                 audioManager.isSpeakerphoneOn = true
             } catch (e: Throwable) {
                 Log.w(TAG, "Audio focus warning: ${e.message}")
             }
 
-            audioBridge.startCapture { /* Audio chunks ready for bridge */ }
-
             reportJobStatus(jobId, callId, "connected", 0)
-            log("✅ কল কানেক্ট হয়েছে। এআই সেশন শুরু হচ্ছে...")
+            log("✅ কল কানেক্ট হয়েছে। এআই ভয়েস শুরু হচ্ছে...")
             updateNotification("🎙️ এআই কথা বলছে: $phoneNumber")
 
             val callStartMs = System.currentTimeMillis()
@@ -525,21 +521,21 @@ class OmnichatService : Service() {
 
             while (System.currentTimeMillis() - callStartMs < maxDurationMs && currentStatus == "busy") {
                 turnCount++
-                log("🎙️ Turn $turnCount: কাস্টমারের কথা শুনছি...")
+                log("🎙️ Turn $turnCount: আপনার কথা শুনছি... (এখন কথা বলুন)")
 
-                val customerSpeech = listenForSpeech(timeoutMs = 9_000)
+                val customerSpeech = listenForSpeech(timeoutMs = 10_000)
 
                 if (customerSpeech.isNullOrBlank()) {
                     silenceCount++
                     if (silenceCount >= 3) {
-                        log("🔇 কাস্টমারের কোনো সাড়া পাওয়া যায়নি। কল সমাপ্ত হচ্ছে।")
+                        log("🔇 কোনো কথা শোনা যায়নি। কল সমাপ্ত হচ্ছে।")
                         break
                     }
                     continue
                 }
 
                 silenceCount = 0
-                log("👤 কাস্টমার বলেছেন: \"$customerSpeech\"")
+                log("👤 কাস্টমার: \"$customerSpeech\"")
 
                 val aiReply = getAiTurnResponse(callId, customerSpeech)
 
@@ -548,9 +544,9 @@ class OmnichatService : Service() {
                     break
                 }
 
-                log("🤖 এআই উত্তর দিচ্ছে: \"$aiReply\"")
+                log("🤖 এআই: \"$aiReply\"")
                 playVoiceSpeech(aiReply, callId)
-                delay(400)
+                delay(300)
             }
 
             val durationSec = ((System.currentTimeMillis() - callStartMs) / 1000).toInt()
@@ -562,7 +558,6 @@ class OmnichatService : Service() {
             log("❌ কল ত্রুটি: ${e.message}")
             reportJobStatus(jobId, callId, "failed", 0, e.message)
         } finally {
-            audioBridge.stopCapture()
             try {
                 audioManager.isSpeakerphoneOn = false
                 audioManager.mode = AudioManager.MODE_NORMAL
@@ -701,10 +696,10 @@ class OmnichatService : Service() {
     // Speech Recognition — 100% Main Thread Safe
     // ----------------------------------------------------------------------------------
 
-    private suspend fun listenForSpeech(timeoutMs: Long = 9_000): String? {
+    private suspend fun listenForSpeech(timeoutMs: Long = 10_000): String? {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             Log.w(TAG, "SpeechRecognizer is not available on this device.")
-            delay(timeoutMs)
+            delay(1500)
             return null
         }
 
@@ -716,10 +711,15 @@ class OmnichatService : Service() {
                     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                         putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "bn-BD,en-US")
-                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L)
-                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "bn-BD")
+                        putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf("bn-BD", "bn-IN", "en-US"))
+                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
                     }
 
                     val timeoutJob = serviceScope.launch {
@@ -734,12 +734,27 @@ class OmnichatService : Service() {
                     }
 
                     recognizer.setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {}
-                        override fun onBeginningOfSpeech() {}
+                        override fun onReadyForSpeech(params: Bundle?) {
+                            Log.i(TAG, "SpeechRecognizer ready for speech.")
+                        }
+
+                        override fun onBeginningOfSpeech() {
+                            log("👂 কথা শোনা যাচ্ছে...")
+                        }
+
                         override fun onRmsChanged(rmsdB: Float) {}
                         override fun onBufferReceived(buffer: ByteArray?) {}
-                        override fun onEndOfSpeech() {}
-                        override fun onPartialResults(partialResults: Bundle?) {}
+                        override fun onEndOfSpeech() {
+                            Log.i(TAG, "SpeechRecognizer end of speech.")
+                        }
+
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                            if (!partial.isNullOrBlank()) {
+                                Log.i(TAG, "SpeechRecognizer partial: $partial")
+                            }
+                        }
+
                         override fun onEvent(eventType: Int, params: Bundle?) {}
 
                         override fun onResults(results: Bundle?) {
@@ -748,7 +763,8 @@ class OmnichatService : Service() {
                                 try { recognizer?.destroy() } catch (ignored: Throwable) {}
                             }
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val text = matches?.firstOrNull()
+                            val text = matches?.firstOrNull { it.isNotBlank() }
+                            Log.i(TAG, "SpeechRecognizer recognized: $text (candidates: $matches)")
                             if (cont.isActive) cont.resume(text)
                         }
 
@@ -757,7 +773,19 @@ class OmnichatService : Service() {
                             mainHandler.post {
                                 try { recognizer?.destroy() } catch (ignored: Throwable) {}
                             }
-                            Log.w(TAG, "SpeechRecognizer listener error code: $error")
+                            val errorDesc = when (error) {
+                                SpeechRecognizer.ERROR_AUDIO -> "মাইক্রোফোন অডিও ত্রুটি ($error)"
+                                SpeechRecognizer.ERROR_CLIENT -> "ক্লায়েন্ট ত্রুটি ($error)"
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "পারমিশন ঘাটতি ($error)"
+                                SpeechRecognizer.ERROR_NETWORK -> "নেটওয়ার্ক ত্রুটি ($error)"
+                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "টাইমআউট ($error)"
+                                SpeechRecognizer.ERROR_NO_MATCH -> "শব্দ বোঝা যায়নি"
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "রেকগনাইজার ব্যস্ত ($error)"
+                                SpeechRecognizer.ERROR_SERVER -> "সার্ভার এরর ($error)"
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "নীরবতা (কথা শোনা যায়নি)"
+                                else -> "কোড: $error"
+                            }
+                            Log.w(TAG, "SpeechRecognizer error: $errorDesc ($error)")
                             if (cont.isActive) cont.resume(null)
                         }
                     })
