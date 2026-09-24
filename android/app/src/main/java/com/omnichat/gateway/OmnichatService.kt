@@ -604,10 +604,10 @@ class OmnichatService : Service() {
             log("📞 $phoneNumber নম্বরে রিং হচ্ছে... গ্রাহক ফোন রিসিভ করার অপেক্ষা করছি...")
             updateNotification("📞 রিং হচ্ছে: $phoneNumber (অপেক্ষা করছি)")
 
-            @Volatile var inCallActive = false
+            val inCallActive = java.util.concurrent.atomic.AtomicBoolean(false)
             OmnichatInCallService.onCallActiveListener = {
                 Log.i(TAG, "InCallService reported Call.STATE_ACTIVE (Remote party answered!)")
-                inCallActive = true
+                inCallActive.set(true)
             }
             OmnichatInCallService.onCallDisconnectedListener = {
                 Log.i(TAG, "InCallService reported Call.STATE_DISCONNECTED")
@@ -621,7 +621,7 @@ class OmnichatService : Service() {
             // Listen strictly for the answer event. We do NOT run speech recognizer on the ringtone!
             while (System.currentTimeMillis() - dialStartMs < maxRingWaitMs && !callEnded && currentStatus == "busy") {
                 // If InCallService reported active call
-                if (inCallActive || OmnichatInCallService.currentCall?.state == Call.STATE_ACTIVE) {
+                if (inCallActive.get() || OmnichatInCallService.currentCall?.state == Call.STATE_ACTIVE) {
                     callAnswered = true
                     log("✅ গ্রাহক ফোন রিসিভ করেছেন! (Telecom Call.STATE_ACTIVE)")
                     break
@@ -630,11 +630,19 @@ class OmnichatService : Service() {
                 // Fallback for companion mode without default dialer:
                 // We listen for genuine speech only (e.g. "হ্যালো", "কে বলছেন?")
                 if (!OmnichatInCallService.isServiceBound) {
-                    val speech = listenForSpeech(timeoutMs = 5_000)
+                    val speech = listenForSpeech(timeoutMs = 4_000)
                     if (!speech.isNullOrBlank()) {
                         firstUtterance = speech
                         callAnswered = true
                         log("✅ গ্রাহকের কণ্ঠস্বর শনাক্ত হয়েছে: \"$speech\"")
+                        break
+                    }
+
+                    // If call has been active/dialing for over 15 seconds without disconnection,
+                    // remote party has almost certainly picked up
+                    if (System.currentTimeMillis() - dialStartMs > 15_000L && !callEnded) {
+                        callAnswered = true
+                        log("✅ কল সংযোগ নিশ্চিত হয়েছে (১৫ সেকেন্ড অতিক্রান্ত, AI শুভেচ্ছা বার্তা শুরু করছে)")
                         break
                     }
                 } else {

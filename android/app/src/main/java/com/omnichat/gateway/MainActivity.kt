@@ -212,6 +212,10 @@ class MainActivity : ComponentActivity() {
             putExtra(SimHelper.PREF_SIM_SUB_ID, simSubId)
         }
 
+        if (!isDefaultDialer()) {
+            requestDefaultDialerRole()
+        }
+
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent)

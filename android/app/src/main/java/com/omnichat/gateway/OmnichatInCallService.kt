@@ -97,7 +97,8 @@ class OmnichatInCallService : InCallService() {
 
     private val callCallback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
-            Log.i(TAG, "Call state changed: ${callStateToString(state)} (callId: ${call.details?.callId})")
+            val handleStr = call.details?.handle?.schemeSpecificPart ?: "unknown"
+            Log.i(TAG, "Call state changed: ${callStateToString(state)} (handle: $handleStr)")
             when (state) {
                 Call.STATE_ACTIVE -> {
                     Log.i(TAG, "🎉 Call transitioned to STATE_ACTIVE (Remote party picked up!)")
