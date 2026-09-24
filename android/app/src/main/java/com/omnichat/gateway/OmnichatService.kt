@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -460,6 +461,45 @@ class OmnichatService : Service() {
     }
 
     // ----------------------------------------------------------------------------------
+    // Hardware Audio & Speakerphone Routing (Universal Android 8 through 15+)
+    // ----------------------------------------------------------------------------------
+
+    private fun enableSpeakerphone(audioManager: AudioManager) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val speakerDevice = audioManager.availableCommunicationDevices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+                if (speakerDevice != null) {
+                    val res = audioManager.setCommunicationDevice(speakerDevice)
+                    Log.i(TAG, "Speakerphone setCommunicationDevice(BUILTIN_SPEAKER): $res")
+                }
+            }
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = true
+            OmnichatInCallService.routeToSpeakerphone()
+
+            // Ensure voice call volume is at max/healthy level so AI is loud and clear
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+            audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, (maxVol * 0.95f).toInt(), 0)
+            val maxMusicVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (maxMusicVol * 0.95f).toInt(), 0)
+        } catch (e: Throwable) {
+            Log.w(TAG, "enableSpeakerphone warning: ${e.message}")
+        }
+    }
+
+    private fun disableSpeakerphone(audioManager: AudioManager) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            }
+            @Suppress("DEPRECATION")
+            audioManager.isSpeakerphoneOn = false
+        } catch (ignored: Throwable) {}
+    }
+
+    // ----------------------------------------------------------------------------------
     // Outbound Cellular Call Execution — Cloned Voice & Live AI Loop
     // ----------------------------------------------------------------------------------
 
@@ -554,8 +594,7 @@ class OmnichatService : Service() {
                     audioManager.requestAudioFocus(focusRequest)
                 }
                 audioManager.mode = AudioManager.MODE_IN_CALL
-                audioManager.isSpeakerphoneOn = true
-                OmnichatInCallService.routeToSpeakerphone(null)
+                enableSpeakerphone(audioManager)
             } catch (e: Throwable) {
                 Log.w(TAG, "Audio focus warning: ${e.message}")
             }
@@ -704,7 +743,7 @@ class OmnichatService : Service() {
             } catch (ignored: Throwable) {}
 
             try {
-                audioManager.isSpeakerphoneOn = false
+                disableSpeakerphone(audioManager)
                 audioManager.mode = AudioManager.MODE_NORMAL
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
                     audioManager.abandonAudioFocusRequest(focusRequest)
@@ -864,8 +903,7 @@ class OmnichatService : Service() {
                 audioManager.requestAudioFocus(focusRequest)
             }
             audioManager.mode = AudioManager.MODE_IN_CALL
-            audioManager.isSpeakerphoneOn = true
-            OmnichatInCallService.routeToSpeakerphone(null)
+            enableSpeakerphone(audioManager)
         } catch (e: Throwable) {
             Log.w(TAG, "Inbound audio setup warning: ${e.message}")
         }
@@ -945,7 +983,7 @@ class OmnichatService : Service() {
 
         // Cleanup
         try {
-            audioManager.isSpeakerphoneOn = false
+            disableSpeakerphone(audioManager)
             audioManager.mode = AudioManager.MODE_NORMAL
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
                 audioManager.abandonAudioFocusRequest(focusRequest)
@@ -1018,38 +1056,58 @@ class OmnichatService : Service() {
     }
 
     private suspend fun tryPlayServerClonedAudio(text: String): Boolean = withContext(Dispatchers.IO) {
-        val result = withTimeoutOrNull(2000L) {
-            try {
-                val bodyJson = JSONObject().apply {
-                    put("text", text)
-                }
-
-                val request = Request.Builder()
-                    .url("${serverUrl}/api/voice/synthesize")
-                    .header("x-device-token", deviceToken)
-                    .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-
-                val response = httpClient.newCall(request).execute()
-                val contentType = response.header("Content-Type", "")
-
-                if (response.isSuccessful && (contentType?.contains("audio") == true || contentType?.contains("mpeg") == true)) {
-                    val bytes = response.body?.bytes() ?: return@withTimeoutOrNull false
-                    if (bytes.isNotEmpty()) {
-                        val tempFile = File(cacheDir, "speech_${System.currentTimeMillis()}.mp3")
-                        FileOutputStream(tempFile).use { it.write(bytes) }
-
-                        playAudioFile(tempFile)
-                        tempFile.delete()
-                        return@withTimeoutOrNull true
+        val tempFile = File(cacheDir, "speech_${System.currentTimeMillis()}.mp3")
+        var downloaded = false
+        try {
+            // 1. Download synthesized MP3 with generous network timeout (10 seconds)
+            downloaded = withTimeoutOrNull(10_000L) {
+                try {
+                    val bodyJson = JSONObject().apply {
+                        put("text", text)
                     }
+
+                    val request = Request.Builder()
+                        .url("${serverUrl}/api/voice/synthesize")
+                        .header("x-device-token", deviceToken)
+                        .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+
+                    val response = httpClient.newCall(request).execute()
+                    val contentType = response.header("Content-Type", "")
+
+                    if (response.isSuccessful && (contentType?.contains("audio") == true || contentType?.contains("mpeg") == true)) {
+                        val bytes = response.body?.bytes() ?: return@withTimeoutOrNull false
+                        if (bytes.isNotEmpty()) {
+                            FileOutputStream(tempFile).use { it.write(bytes) }
+                            return@withTimeoutOrNull true
+                        }
+                    } else {
+                        Log.w(TAG, "Speech synthesis HTTP ${response.code} (contentType=$contentType)")
+                    }
+                    false
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Speech synthesis download error: ${e.message}")
+                    false
                 }
-                false
-            } catch (e: Throwable) {
-                false
+            } ?: false
+
+            // 2. Play audio completely without premature cancellation (up to 35s)
+            if (downloaded && tempFile.exists() && tempFile.length() > 0) {
+                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                enableSpeakerphone(audioManager)
+                withTimeoutOrNull(35_000L) {
+                    playAudioFile(tempFile)
+                }
+                return@withContext true
             }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Audio playback error: ${e.message}", e)
+        } finally {
+            try {
+                if (tempFile.exists()) tempFile.delete()
+            } catch (ignored: Throwable) {}
         }
-        result ?: false
+        false
     }
 
     private suspend fun playAudioFile(file: File) = suspendCancellableCoroutine<Unit> { cont ->
@@ -1067,7 +1125,8 @@ class OmnichatService : Service() {
                     mediaPlayer.release()
                     if (cont.isActive) cont.resume(Unit)
                 }
-                mediaPlayer.setOnErrorListener { _, _, _ ->
+                mediaPlayer.setOnErrorListener { _, what, extra ->
+                    Log.w(TAG, "MediaPlayer error: what=$what, extra=$extra")
                     mediaPlayer.release()
                     if (cont.isActive) cont.resume(Unit)
                     true
@@ -1075,6 +1134,7 @@ class OmnichatService : Service() {
                 mediaPlayer.prepare()
                 mediaPlayer.start()
             } catch (e: Throwable) {
+                Log.e(TAG, "MediaPlayer start failed: ${e.message}")
                 mediaPlayer.release()
                 if (cont.isActive) cont.resume(Unit)
             }
@@ -1090,6 +1150,9 @@ class OmnichatService : Service() {
 
     private suspend fun speakWithLocalTTS(text: String) {
         if (!ttsReady || tts == null || text.isBlank()) return
+
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        enableSpeakerphone(audioManager)
 
         suspendCancellableCoroutine<Unit> { cont ->
             val utteranceId = "tts_${System.currentTimeMillis()}"
@@ -1216,6 +1279,9 @@ class OmnichatService : Service() {
                                 else -> "কোড: $error"
                             }
                             Log.w(TAG, "SpeechRecognizer error: $errorDesc ($error)")
+                            if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                                log("⚠️ ভয়েস ইনপুট: $errorDesc")
+                            }
                             if (cont.isActive) cont.resume(null)
                         }
                     })

@@ -24,6 +24,10 @@ class OmnichatInCallService : InCallService() {
         private const val TAG = "OmnichatInCallService"
 
         @Volatile
+        var instance: OmnichatInCallService? = null
+            private set
+
+        @Volatile
         var currentCall: Call? = null
             private set
 
@@ -74,11 +78,12 @@ class OmnichatInCallService : InCallService() {
         /**
          * Route audio to speakerphone.
          */
-        fun routeToSpeakerphone(service: InCallService?): Boolean {
+        fun routeToSpeakerphone(service: InCallService? = null): Boolean {
+            val target = service ?: instance
             return try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    service?.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
-                    Log.i(TAG, "Audio routed to ROUTE_SPEAKER via InCallService")
+                    target?.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+                    Log.i(TAG, "Audio routed to ROUTE_SPEAKER via InCallService (target=$target)")
                     true
                 } else {
                     false
@@ -156,11 +161,13 @@ class OmnichatInCallService : InCallService() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         isServiceBound = true
         Log.i(TAG, "OmnichatInCallService created and bound by Telecom system.")
     }
 
     override fun onDestroy() {
+        instance = null
         isServiceBound = false
         currentCall = null
         Log.i(TAG, "OmnichatInCallService destroyed.")
