@@ -85,6 +85,7 @@ export async function cloneOwnerVoice(params: CloneVoiceParams): Promise<CloneVo
  * 2. High-Clarity Bengali/English Neural Voice Synthesis (Zero-configuration, studio-quality MP3 streaming)
  */
 import { cleanVoiceText } from "@/lib/ai/text-cleaner";
+import { Communicate } from "edge-tts-universal";
 
 export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer | null> {
   const apiKey = params.apiKey || process.env.ELEVENLABS_API_KEY;
@@ -130,16 +131,40 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
     }
   }
 
-  // 2. High-Clarity Studio Quality Neural Voice (Bengali & English)
+  // 2. Microsoft Edge Neural Voice Engine (Studio Quality, 100% Natural Human Voice for Bengali & English)
+  try {
+    const hasBengali = /[\u0980-\u09FF]/.test(textToSpeak);
+    const isMale = (params.voiceId || "").toLowerCase().includes("male") || (params.voiceId || "").toLowerCase().includes("pradeep");
+
+    // bn-BD-NabanitaNeural (Sweet, natural Bangladeshi female) / bn-BD-PradeepNeural (Natural Bangladeshi male)
+    const edgeVoice = hasBengali
+      ? (isMale ? "bn-BD-PradeepNeural" : "bn-BD-NabanitaNeural")
+      : (isMale ? "en-US-GuyNeural" : "en-US-JennyNeural");
+
+    const comm = new Communicate(textToSpeak, { voice: edgeVoice });
+    const stream = await comm.stream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      if (chunk.type === "audio" && chunk.data) {
+        chunks.push(chunk.data);
+      }
+    }
+    if (chunks.length > 0) {
+      return Buffer.concat(chunks);
+    }
+  } catch (edgeErr) {
+    console.warn("Edge Neural TTS error, falling back to Google TTS:", edgeErr);
+  }
+
+  // 3. Fallback to Google Translate TTS if Edge TTS fails
   try {
     const cleanText = textToSpeak;
     if (!cleanText) return null;
 
-    // Detect if primary text is Bengali or English
     const hasBengali = /[\u0980-\u09FF]/.test(cleanText);
     const lang = hasBengali ? "bn" : "en";
 
-    // Split long text into natural sentence chunks (under 180 chars per chunk)
+    // Split long text into natural sentence chunks
     const sentences = cleanText
       .split(/(?<=[।!?\n.,;])\s+/)
       .flatMap((s) => {
@@ -184,7 +209,7 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
       return Buffer.concat(audioBuffers);
     }
   } catch (err) {
-    console.warn("High-fidelity neural TTS synthesis error:", err);
+    console.warn("Google TTS fallback error:", err);
   }
 
   return null;

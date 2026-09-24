@@ -42,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -285,6 +286,12 @@ fun GatewayScreen(
     var connectionTestResult by remember { mutableStateOf<String?>(null) }
     var isTestingConnection by remember { mutableStateOf(false) }
     var isDefaultDialerActive by remember { mutableStateOf(checkIsDefaultDialer()) }
+    var useSpeakerphone by remember {
+        mutableStateOf(prefs.getBoolean("use_speakerphone", true))
+    }
+    var logItems by remember {
+        mutableStateOf(OmnichatService.logList.toList())
+    }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -295,6 +302,7 @@ fun GatewayScreen(
             isServiceRunning = OmnichatService.isRunning
             statusText = OmnichatService.lastLogMessage
             isDefaultDialerActive = checkIsDefaultDialer()
+            logItems = OmnichatService.logList.toList()
             delay(1000)
         }
     }
@@ -695,6 +703,63 @@ fun GatewayScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
+                // 4. Loudspeaker / Quiet Headphone Mode Toggle
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0F172A)),
+                    border = BorderStroke(1.dp, if (useSpeakerphone) Color(0xFF1E3A8A) else Color(0xFF334155))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = if (useSpeakerphone) "🔊" else "🎧",
+                                    fontSize = 16.sp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "৪. লাউডস্পিকার মোড (Speakerphone)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = if (useSpeakerphone)
+                                    "চালু: স্বয়ংক্রিয়ভাবে লাউডস্পিকারে কথা বলবে (হ্যান্ডস-ফ্রি)"
+                                else
+                                    "বন্ধ: নিরিবিলি মোড (ইয়ারফোন / ব্লুটুথ / কানে ধরে কথা বলা)",
+                                fontSize = 11.sp,
+                                color = if (useSpeakerphone) Color(0xFF34D399) else Color(0xFFFBBF24),
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Switch(
+                            checked = useSpeakerphone,
+                            onCheckedChange = { checked ->
+                                useSpeakerphone = checked
+                                prefs.edit().putBoolean("use_speakerphone", checked).apply()
+                                Toast.makeText(
+                                    context,
+                                    if (checked) "🔊 লাউডস্পিকার মোড চালু হয়েছে" else "🎧 নিরিবিলি মোড সক্রিয় (লাউডস্পিকার বন্ধ)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
                 // Connection Test Button
                 Button(
                     onClick = {
@@ -812,27 +877,106 @@ fun GatewayScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Live Log Card
+        // Live Activity & Call Conversation History Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF020617))
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF020617)),
+            border = BorderStroke(1.dp, Color(0xFF1E293B))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "LIVE ACTIVITY LOG",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF64748B)
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "> $statusText",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = Color(0xFF38BDF8),
-                    lineHeight = 18.sp
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "🎙️ লাইভ কল কথোপকথন ও লগ",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF38BDF8)
+                    )
+                    if (logItems.isNotEmpty()) {
+                        Text(
+                            text = "মুছুন",
+                            fontSize = 11.sp,
+                            color = Color(0xFF94A3B8),
+                            modifier = Modifier.clickable {
+                                OmnichatService.logList.clear()
+                                logItems = emptyList()
+                            }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Scrollable messages list
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(230.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (logItems.isEmpty()) {
+                        Text(
+                            text = "> সার্ভিস প্রস্তুত। কল শুরু হলে এআই ও গ্রাহকের সমস্ত কথা এখানে দেখা যাবে...",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFF64748B),
+                            lineHeight = 16.sp
+                        )
+                    } else {
+                        logItems.forEach { item ->
+                            val text = item.text
+                            val isAi = text.contains("এআই:") || text.contains("🤖")
+                            val isCustomer = text.contains("গ্রাহক:") || text.contains("কাস্টমার:") || text.contains("👤")
+                            val isSuccess = text.contains("✅") || text.contains("🟢")
+                            val isWarning = text.contains("⚠️") || text.contains("❌")
+
+                            val textColor = when {
+                                isAi -> Color(0xFF38BDF8) // Light blue
+                                isCustomer -> Color(0xFF34D399) // Emerald
+                                isSuccess -> Color(0xFF10B981)
+                                isWarning -> Color(0xFFF87171)
+                                else -> Color(0xFF94A3B8)
+                            }
+
+                            val bgColor = when {
+                                isAi -> Color(0xFF082F49) // Dark cyan
+                                isCustomer -> Color(0xFF064E3B) // Dark emerald
+                                else -> Color.Transparent
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                                    .background(bgColor, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = item.time,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF64748B),
+                                    modifier = Modifier.padding(top = 1.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = text,
+                                    fontSize = if (isAi || isCustomer) 12.sp else 11.sp,
+                                    fontWeight = if (isAi || isCustomer) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontFamily = if (isAi || isCustomer) FontFamily.Default else FontFamily.Monospace,
+                                    color = textColor,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 

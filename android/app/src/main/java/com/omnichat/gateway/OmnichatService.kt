@@ -82,9 +82,24 @@ class OmnichatService : Service() {
         @Volatile var lastLogMessage: String = "Service initialized"
             private set
 
+        data class LogEntry(
+            val id: Long = System.currentTimeMillis(),
+            val time: String,
+            val text: String
+        )
+
+        val logList = java.util.Collections.synchronizedList(mutableListOf<LogEntry>())
+
         fun log(msg: String) {
             lastLogMessage = msg
             Log.i(TAG, msg)
+            try {
+                val timeStr = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+                logList.add(0, LogEntry(time = timeStr, text = msg))
+                while (logList.size > 50) {
+                    logList.removeAt(logList.size - 1)
+                }
+            } catch (ignored: Throwable) {}
         }
     }
 
@@ -664,17 +679,25 @@ class OmnichatService : Service() {
                 log("✅ কল সফলভাবে যুক্ত হয়েছে! এআই সরাসরি লাইভ কথা বলছে...")
                 updateNotification("🎙️ এআই কথা বলছে: $phoneNumber")
 
-                // Immediately lock loudspeaker ON when call connects
-                enableSpeakerphone(audioManager)
+                val useSpeaker = getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE)
+                    .getBoolean("use_speakerphone", true)
 
-                // Background watchdog to keep loudspeaker locked ON throughout the call
-                speakerWatchdog = serviceScope.launch {
-                    while (!callEnded && currentStatus == "busy") {
-                        try {
-                            enableSpeakerphone(audioManager)
-                        } catch (ignored: Throwable) {}
-                        delay(1500)
+                if (useSpeaker) {
+                    // Lock loudspeaker ON when call connects
+                    enableSpeakerphone(audioManager)
+
+                    speakerWatchdog = serviceScope.launch {
+                        while (!callEnded && currentStatus == "busy") {
+                            try {
+                                enableSpeakerphone(audioManager)
+                            } catch (ignored: Throwable) {}
+                            delay(1500)
+                        }
                     }
+                } else {
+                    log("🎧 নিরিবিলি মোড সক্রিয় (লাউডস্পিকার বন্ধ রাখা হয়েছে)")
+                    audioManager.mode = AudioManager.MODE_IN_CALL
+                    disableSpeakerphone(audioManager)
                 }
 
                 val callStartMs = System.currentTimeMillis()
@@ -933,13 +956,25 @@ class OmnichatService : Service() {
             Log.w(TAG, "Inbound audio setup warning: ${e.message}")
         }
 
-        val speakerWatchdog = serviceScope.launch {
-            while (currentStatus == "busy" && isHandlingInboundCall) {
-                try {
-                    enableSpeakerphone(audioManager)
-                } catch (ignored: Throwable) {}
-                delay(1500)
+        val useSpeaker = getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE)
+            .getBoolean("use_speakerphone", true)
+
+        if (useSpeaker) {
+            audioManager.mode = AudioManager.MODE_IN_CALL
+            enableSpeakerphone(audioManager)
+
+            speakerWatchdog = serviceScope.launch {
+                while (currentStatus == "busy" && isHandlingInboundCall) {
+                    try {
+                        enableSpeakerphone(audioManager)
+                    } catch (ignored: Throwable) {}
+                    delay(1500)
+                }
             }
+        } else {
+            log("🎧 নিরিবিলি মোড সক্রিয় (লাউডস্পিকার বন্ধ রাখা হয়েছে)")
+            audioManager.mode = AudioManager.MODE_IN_CALL
+            disableSpeakerphone(audioManager)
         }
 
         // 3. Register Inbound Call with Server
@@ -1129,7 +1164,11 @@ class OmnichatService : Service() {
             // 2. Play audio completely without premature cancellation (up to 35s)
             if (downloaded && tempFile.exists() && tempFile.length() > 0) {
                 val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                enableSpeakerphone(audioManager)
+                val useSpeaker = getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE)
+                    .getBoolean("use_speakerphone", true)
+                if (useSpeaker) {
+                    enableSpeakerphone(audioManager)
+                }
                 withTimeoutOrNull(35_000L) {
                     playAudioFile(tempFile)
                 }
@@ -1187,7 +1226,11 @@ class OmnichatService : Service() {
         if (!ttsReady || tts == null || text.isBlank()) return
 
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        enableSpeakerphone(audioManager)
+        val useSpeaker = getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE)
+            .getBoolean("use_speakerphone", true)
+        if (useSpeaker) {
+            enableSpeakerphone(audioManager)
+        }
 
         suspendCancellableCoroutine<Unit> { cont ->
             val utteranceId = "tts_${System.currentTimeMillis()}"

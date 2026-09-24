@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateCallingDevice } from "@/lib/voice/device-auth";
 import { db } from "@/db";
-import { aiCalls } from "@/db/schema.voice";
+import { aiCalls, aiCallMessages } from "@/db/schema.voice";
 import { aiAgents } from "@/db/schema.ai";
 import { workspaces } from "@/db/schema.core";
 import { eq, and } from "drizzle-orm";
@@ -68,6 +68,14 @@ export async function POST(request: NextRequest) {
       status: "active",
     })
     .returning({ id: aiCalls.id });
+
+  // Record initial inbound greeting in aiCallMessages
+  await db.insert(aiCallMessages).values({
+    callId: callRecord.id,
+    workspaceId: authDevice.workspaceId,
+    speaker: "ai",
+    transcriptText: agentGreeting,
+  });
 
   return NextResponse.json({
     ok: true,

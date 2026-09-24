@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateCallingDevice } from "@/lib/voice/device-auth";
 import { db } from "@/db";
-import { aiCalls, aiCallSchedules } from "@/db/schema.voice";
+import { aiCalls, aiCallSchedules, aiCallMessages } from "@/db/schema.voice";
 import { aiAgents } from "@/db/schema.ai";
 import { workspaces } from "@/db/schema.core";
 import { eq, and } from "drizzle-orm";
@@ -134,6 +134,14 @@ export async function GET(request: NextRequest) {
     .update(aiCallSchedules)
     .set({ resultCallId: callRecord.id })
     .where(eq(aiCallSchedules.id, claimedJob.id));
+
+  // Record initial outbound greeting in aiCallMessages so dashboard displays full transcript
+  await db.insert(aiCallMessages).values({
+    callId: callRecord.id,
+    workspaceId: authDevice.workspaceId,
+    speaker: "ai",
+    transcriptText: agentGreeting,
+  });
 
   return NextResponse.json({
     job: {

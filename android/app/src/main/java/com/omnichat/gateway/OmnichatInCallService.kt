@@ -158,7 +158,10 @@ class OmnichatInCallService : InCallService() {
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
         super.onCallAudioStateChanged(audioState)
         Log.i(TAG, "onCallAudioStateChanged: route=${audioState?.route}, isMuted=${audioState?.isMuted}")
-        if (audioState != null && audioState.route != CallAudioState.ROUTE_SPEAKER) {
+        val prefs = getSharedPreferences("omnichat_prefs", android.content.Context.MODE_PRIVATE)
+        val useSpeaker = prefs.getBoolean("use_speakerphone", true)
+
+        if (useSpeaker && audioState != null && audioState.route != CallAudioState.ROUTE_SPEAKER) {
             val state = currentCall?.state
             if (state == Call.STATE_ACTIVE || state == Call.STATE_DIALING || state == Call.STATE_RINGING) {
                 Log.i(TAG, "Audio route is ${audioState.route} (not ROUTE_SPEAKER). Auto-enforcing ROUTE_SPEAKER...")
