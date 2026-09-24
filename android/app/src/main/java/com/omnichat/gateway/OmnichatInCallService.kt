@@ -158,6 +158,17 @@ class OmnichatInCallService : InCallService() {
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
         super.onCallAudioStateChanged(audioState)
         Log.i(TAG, "onCallAudioStateChanged: route=${audioState?.route}, isMuted=${audioState?.isMuted}")
+        if (audioState != null && audioState.route != CallAudioState.ROUTE_SPEAKER) {
+            val state = currentCall?.state
+            if (state == Call.STATE_ACTIVE || state == Call.STATE_DIALING || state == Call.STATE_RINGING) {
+                Log.i(TAG, "Audio route is ${audioState.route} (not ROUTE_SPEAKER). Auto-enforcing ROUTE_SPEAKER...")
+                try {
+                    setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Failed to auto-enforce ROUTE_SPEAKER: ${e.message}")
+                }
+            }
+        }
     }
 
     override fun onCreate() {

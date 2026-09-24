@@ -90,6 +90,9 @@ class MainActivity : ComponentActivity() {
         val allGranted = permissions.values.all { it }
         if (allGranted) {
             requestBatteryOptimizationIgnore()
+            if (!isDefaultDialer()) {
+                requestDefaultDialerRole()
+            }
         } else {
             Toast.makeText(
                 this,

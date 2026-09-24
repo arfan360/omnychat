@@ -4,7 +4,7 @@ import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { authenticateCallingDevice } from "@/lib/voice/device-auth";
 import { db } from "@/db";
 import { workspaces } from "@/db/schema.core";
-import { aiCalls, aiCallMessages } from "@/db/schema.voice";
+import { aiCalls, aiCallMessages, aiCallSchedules } from "@/db/schema.voice";
 import { aiAgents, aiBusinessRules } from "@/db/schema.ai";
 import { connectedApps } from "@/db/schema.connected-apps";
 import { and, asc, eq } from "drizzle-orm";
@@ -75,6 +75,8 @@ export async function POST(request: NextRequest) {
       agentId: aiCalls.agentId,
       status: aiCalls.status,
       callingMode: aiCalls.callingMode,
+      direction: aiCalls.direction,
+      scheduleId: aiCalls.scheduleId,
     })
     .from(aiCalls)
     .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, workspaceId)))
@@ -82,6 +84,24 @@ export async function POST(request: NextRequest) {
 
   if (!call) {
     return NextResponse.json({ error: "Call not found for this workspace" }, { status: 404 });
+  }
+
+  // Load schedule details if linked (outbound call recipient & instructions)
+  let scheduleRecord: {
+    customerName: string | null;
+    customInstructions: string | null;
+  } | null = null;
+
+  if (call.scheduleId) {
+    const [sched] = await db
+      .select({
+        customerName: aiCallSchedules.customerName,
+        customInstructions: aiCallSchedules.customInstructions,
+      })
+      .from(aiCallSchedules)
+      .where(eq(aiCallSchedules.id, call.scheduleId))
+      .limit(1);
+    if (sched) scheduleRecord = sched;
   }
 
   // Record customer utterance
@@ -128,16 +148,50 @@ export async function POST(request: NextRequest) {
   const businessName = ws?.name || "Omnichat Store";
   const agentName = agent.name || `${businessName} Live Voice Assistant`;
 
+  const isOutbound = call.direction === "outbound";
+  const custName = (scheduleRecord?.customerName || "").trim();
+  const instructions = (scheduleRecord?.customInstructions || "").trim();
+  const instructionsLower = instructions.toLowerCase();
+
+  const isMa = /^(ma|mom|mother|মা|আম্মু|আম্মা)$/i.test(custName) ||
+    instructionsLower.includes("ma.") ||
+    instructionsLower.includes("calling ma") ||
+    instructionsLower.includes("আম্মু") ||
+    instructionsLower.includes("mother");
+
+  const isBaba = /^(baba|dad|father|বাবা|আব্বু|আব্বা)$/i.test(custName) ||
+    instructionsLower.includes("baba.") ||
+    instructionsLower.includes("calling baba") ||
+    instructionsLower.includes("আব্বু") ||
+    instructionsLower.includes("father");
+
+  let callDirectives: string;
+  if (isOutbound) {
+    if (isMa) {
+      callDirectives = `❤️ বিশেষ ব্যক্তিগত কল (আম্মু): আপনি এখন আপনার নিজের আম্মুর (Mother) সাথে কথা বলছেন। অত্যন্ত আন্তরিকতা, স্নেহ ও শ্রদ্ধার সাথে কথা বলুন। সর্বদা 'আম্মু' সম্বোধন করবেন। কুশলাদি জিজ্ঞাসা করবেন (শরীর কেমন, খাওয়া-দাওয়া করেছেন কিনা)। ভুলেও কোনো রোবটিক কথা বা 'কীভাবে সাহায্য করতে পারি' বা দোকান/কাস্টমার সংক্রান্ত কথা কখনোই বলবেন না।`;
+    } else if (isBaba) {
+      callDirectives = `❤️ বিশেষ ব্যক্তিগত কল (আব্বু): আপনি এখন আপনার নিজের আব্বুর (Father) সাথে কথা বলছেন। অত্যন্ত শ্রদ্ধা ও ভালোবাসার সাথে কথা বলুন। সর্বদা 'আব্বু' সম্বোধন করবেন। ভুলেও 'কীভাবে সাহায্য করতে পারি' বলবেন না।`;
+    } else {
+      callDirectives = `📞 আউটবাউন্ড কল নির্দেশনা (আপনি কল দিয়েছেন): এটি একটি আউটবাউন্ড কল—আপনারা নিজেরাই কাস্টমারের কাছে কল করেছেন। ভুলেও কখনো 'আপনাকে কীভাবে সাহায্য করতে পারি?' বা 'কীভাবে সহায়তা করতে পারি?' বলবেন না, কারণ আপনি নিজেই কোনো প্রয়োজনে কল করেছেন। সালাম ও কুশল বিনিময়ের পর এই কলের নির্দিষ্ট প্রয়োজন বা উদ্দেশ্য অনুযায়ী সুন্দর করে কথা বলুন।${custName ? ` কাস্টমারের নাম: ${custName}।` : ""}`;
+    }
+    if (instructions) {
+      callDirectives += `\n🎯 কলের নির্দিষ্ট উদ্দেশ্য ও নির্দেশনা: ${instructions}`;
+    }
+  } else {
+    callDirectives = `📞 ইনবাউন্ড কল নির্দেশনা (কাস্টমার কল করেছেন): কাস্টমার আপনার প্রতিষ্ঠানে (${businessName}) কল করেছেন। আন্তরিকভাবে সালাম ও শুভেচ্ছা জানিয়ে তাঁদের প্রশ্ন বা প্রয়োজনীয় সেবায় আন্তরিক সহায়তা দিন ("কীভাবে সহায়তা করতে পারি?")।`;
+  }
+
   // Assemble Guardrail System Prompt for Cellular SIM Voice Calls
   const systemPrompt = [
-    `আপনি "${agentName}" — "${businessName}" এর অফিসিয়াল লাইভ ভয়েস এজেন্ট। আপনি এখন মোবাইল সিম দিয়ে সরাসরি ফোনে কাস্টমারের সাথে কথা বলছেন।`,
-    `🗣️ মানুষের মতো স্বাভাবিক কথোপকথন: কোনো কৃত্রিম বা রোবটিক ভাব করবেন না। একদম রক্ত-মাংসের একজন আন্তরিক, বিনয়ী ও মিশুক মানুষের মতো কথা বলুন। কাস্টমারকে আপন করে মিষ্টি সম্বোধন করুন ("জি ভাইয়া", "হ্যাঁ আপু", "অবশ্যই", "কেমন আছেন?", "কীভাবে সহযোগিতা করতে পারি?")।`,
+    `আপনি "${agentName}" — "${businessName}" এর অফিসিয়াল লাইভ ভয়েস এজেন্ট। আপনি এখন মোবাইল সিম দিয়ে সরাসরি ফোনে কথা বলছেন।`,
+    callDirectives,
+    `🗣️ মানুষের মতো স্বাভাবিক কথোপকথন: কোনো কৃত্রিম বা রোবটিক ভাব করবেন না। একদম রক্ত-মাংসের একজন আন্তরিক, বিনয়ী ও মিশুক মানুষের মতো কথা বলুন।${isOutbound ? ' কাস্টমারকে আপন করে মিষ্টি সম্বোধন করুন ("জি ভাইয়া", "হ্যাঁ আপু", "অবশ্যই", "কেমন আছেন?")।' : ' কাস্টমারকে আপন করে মিষ্টি সম্বোধন করুন ("জি ভাইয়া", "হ্যাঁ আপু", "অবশ্যই", "কেমন আছেন?", "কীভাবে সহযোগিতা করতে পারি?")।'}`,
     `🚫 স্টার (*) ও সাংকেতিক চিহ্ন সম্পূর্ণ নিষেধ: কোনো স্টার (* বা **), হ্যাশ (#), বুলেট পয়েন্ট বা মার্কডাউন ফরম্যাটিং ব্যবহার করবেন না। ফোনে উচ্চারণের সময় যেন কোনো চিহ্ন উচ্চারণ না হয়।`,
-    `📞 ভয়েস কলের দৈর্ঘ্য: উত্তরগুলো খুব ছোট, স্পষ্ট ও স্বাভাবিক রাখুন (১-২ ছোট বাক্য)। দীর্ঘ বক্তব্য ফোনে অস্বস্তিকর। কাস্টমার যেন সহজে শুনতে ও বুঝতে পারে।`,
+    `📞 ভয়েস কলের দৈর্ঘ্য: উত্তরগুলো খুব ছোট, স্পষ্ট ও স্বাভাবিক রাখুন (১-২ ছোট বাক্য)। দীর্ঘ বক্তব্য ফোনে অস্বস্তিকর। অপর প্রান্তের ব্যক্তি যেন সহজে শুনতে ও বুঝতে পারে।`,
     `🖼️ ছবি প্রসঙ্গ: কাস্টমার কোনো পণ্যের ডিজাইন বা ছবির কথা বললে বলুন "আমি আমাদের ইনবক্সে/মেসেজে এখনই সুন্দর ছবি পাঠিয়ে দিচ্ছি"।`,
     `পরিচয় নিয়ম: কখনো বলবেন না যে আপনি Gemini, Google, ChatGPT, Claude বা অন্য AI model। জিজ্ঞেস করলে বলুন: "আমি ${businessName}-এর অফিসিয়াল প্রতিনিধি।"`,
     `🚫 সবসেরা গুরুত্বপূর্ণ নিয়ম: কখনো "না", "নেই", "দুঃখিত আমাদের কাছে [X] নেই" বলবেন না। যদি কোনো পণ্য না থাকে: (১) মিষ্টিভাবে বলুন সাময়িক শেষ, (২) সঙ্গে সঙ্গে বিকল্প অফার করুন, (৩) মিষ্টিভাবে অর্ডার করতে উৎসাহিত করুন।`,
-    `👂 অস্পষ্টতার ক্ষেত্রে: কাস্টমারের কথা পরিষ্কার না হলে বানিয়ে কিছু না বলে বলুন: "জি ভাইয়া, কথাটি পরিষ্কার শুনতে পাইনি, দয়া করে আবার একটু বলবেন কি?"`,
+    `👂 অস্পষ্টতার ক্ষেত্রে: অপর প্রান্তের কথা পরিষ্কার না হলে বানিয়ে কিছু না বলে বলুন: "জি, কথাটি পরিষ্কার শুনতে পাইনি, দয়া করে আবার একটু বলবেন কি?"`,
     "নলেজবেসে নেই এমন দাম, স্টক বা তথ্য কখনো বানাবেন না।",
     `Personality: ${agent.personality}. Language: ${agent.languageMode}.`,
     agent.systemInstructions ? `মালিকের বিশেষ নির্দেশনা:\n${agent.systemInstructions}` : "",

@@ -466,6 +466,8 @@ class OmnichatService : Service() {
 
     private fun enableSpeakerphone(audioManager: AudioManager) {
         try {
+            audioManager.mode = AudioManager.MODE_IN_CALL
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val speakerDevice = audioManager.availableCommunicationDevices.firstOrNull {
                     it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
@@ -479,11 +481,11 @@ class OmnichatService : Service() {
             audioManager.isSpeakerphoneOn = true
             OmnichatInCallService.routeToSpeakerphone()
 
-            // Ensure voice call volume is at max/healthy level so AI is loud and clear
+            // Ensure voice call volume is at maximum level so AI and caller are crystal clear
             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
-            audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, (maxVol * 0.95f).toInt(), 0)
+            audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, maxVol, 0)
             val maxMusicVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (maxMusicVol * 0.95f).toInt(), 0)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxMusicVol, 0)
         } catch (e: Throwable) {
             Log.w(TAG, "enableSpeakerphone warning: ${e.message}")
         }
@@ -519,6 +521,7 @@ class OmnichatService : Service() {
         val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         var callEnded = false
         var callAnswered = false
+        var speakerWatchdog: Job? = null
 
         // Register telephony listener to track call disconnection / hang-up
         val telephonyCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -661,6 +664,19 @@ class OmnichatService : Service() {
                 log("✅ কল সফলভাবে যুক্ত হয়েছে! এআই সরাসরি লাইভ কথা বলছে...")
                 updateNotification("🎙️ এআই কথা বলছে: $phoneNumber")
 
+                // Immediately lock loudspeaker ON when call connects
+                enableSpeakerphone(audioManager)
+
+                // Background watchdog to keep loudspeaker locked ON throughout the call
+                speakerWatchdog = serviceScope.launch {
+                    while (!callEnded && currentStatus == "busy") {
+                        try {
+                            enableSpeakerphone(audioManager)
+                        } catch (ignored: Throwable) {}
+                        delay(1500)
+                    }
+                }
+
                 val callStartMs = System.currentTimeMillis()
 
                 // If customer said something like "হ্যালো" or "কে বলছেন":
@@ -751,6 +767,7 @@ class OmnichatService : Service() {
             } catch (ignored: Throwable) {}
 
             try {
+                speakerWatchdog?.cancel()
                 disableSpeakerphone(audioManager)
                 audioManager.mode = AudioManager.MODE_NORMAL
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
@@ -916,6 +933,15 @@ class OmnichatService : Service() {
             Log.w(TAG, "Inbound audio setup warning: ${e.message}")
         }
 
+        val speakerWatchdog = serviceScope.launch {
+            while (currentStatus == "busy" && isHandlingInboundCall) {
+                try {
+                    enableSpeakerphone(audioManager)
+                } catch (ignored: Throwable) {}
+                delay(1500)
+            }
+        }
+
         // 3. Register Inbound Call with Server
         var callId = ""
         var greeting = "আসসালামু আলাইকুম, আমি আপনাকে কীভাবে সাহায্য করতে পারি?"
@@ -991,6 +1017,7 @@ class OmnichatService : Service() {
 
         // Cleanup
         try {
+            speakerWatchdog.cancel()
             disableSpeakerphone(audioManager)
             audioManager.mode = AudioManager.MODE_NORMAL
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {

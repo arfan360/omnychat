@@ -3,6 +3,7 @@ import { authenticateCallingDevice } from "@/lib/voice/device-auth";
 import { db } from "@/db";
 import { aiCalls, aiCallSchedules } from "@/db/schema.voice";
 import { aiAgents } from "@/db/schema.ai";
+import { workspaces } from "@/db/schema.core";
 import { eq, and } from "drizzle-orm";
 import { claimNextScheduledJob, updateJobStatus } from "@/lib/voice/scheduler";
 import { z } from "zod";
@@ -52,20 +53,65 @@ export async function GET(request: NextRequest) {
   }
 
   // Create corresponding ai_calls tracking record
-  let agentGreeting = "Hello, thanks for taking my call.";
   let agentName = "Assistant";
 
   if (claimedJob.agentId) {
     const [agent] = await db
-      .select({ name: aiAgents.name, greeting: aiAgents.greeting })
+      .select({ name: aiAgents.name })
       .from(aiAgents)
       .where(eq(aiAgents.id, claimedJob.agentId))
       .limit(1);
 
-    if (agent) {
+    if (agent?.name) {
       agentName = agent.name;
-      agentGreeting = agent.greeting || `Hello, I'm ${agent.name} calling on behalf of our team.`;
     }
+  }
+
+  const [ws] = await db
+    .select({ name: workspaces.name })
+    .from(workspaces)
+    .where(eq(workspaces.id, authDevice.workspaceId))
+    .limit(1);
+  const businessName = ws?.name || "আমাদের প্রতিষ্ঠান";
+
+  const custName = (claimedJob.customerName || "").trim();
+  const instructions = (claimedJob.customInstructions || "").trim();
+  const instructionsLower = instructions.toLowerCase();
+
+  const isMa = /^(ma|mom|mother|মা|আম্মু|আম্মা)$/i.test(custName) ||
+    instructionsLower.includes("ma.") ||
+    instructionsLower.includes("calling ma") ||
+    instructionsLower.includes("আম্মু") ||
+    instructionsLower.includes("mother");
+
+  const isBaba = /^(baba|dad|father|বাবা|আব্বু|আব্বা)$/i.test(custName) ||
+    instructionsLower.includes("baba.") ||
+    instructionsLower.includes("calling baba") ||
+    instructionsLower.includes("আব্বু") ||
+    instructionsLower.includes("father");
+
+  // Dynamic Contextual Outbound Greeting:
+  // On an outbound call we initiate, we MUST NOT ask "আমি কি আপনাকে সাহায্য করতে পারি?".
+  // We say Salam, warmly ask how they are, and state who is calling and why.
+  let agentGreeting: string;
+
+  if (isMa) {
+    agentGreeting = "আসসালামু আলাইকুম আম্মু, কেমন আছেন? আপনার সাথে একটু কথা বলতে কল দিয়েছি।";
+  } else if (isBaba) {
+    agentGreeting = "আসসালামু আলাইকুম আব্বু, কেমন আছেন? আপনার সাথে একটু কথা বলতে কল দিয়েছি।";
+  } else if (
+    instructionsLower.includes("order") ||
+    instructionsLower.includes("অর্ডার") ||
+    instructionsLower.includes("ডেলিভারি") ||
+    instructionsLower.includes("delivery")
+  ) {
+    agentGreeting = custName
+      ? `আসসালামু আলাইকুম ${custName} ভাইয়া, কেমন আছেন? আমি ${businessName} থেকে আপনার অর্ডারের ব্যাপারে একটু কথা বলতে কল দিয়েছি।`
+      : `আসসালামু আলাইকুম, কেমন আছেন? আমি ${businessName} থেকে আপনার অর্ডারের ব্যাপারে একটু কথা বলতে কল দিয়েছি।`;
+  } else if (custName) {
+    agentGreeting = `আসসালামু আলাইকুম ${custName}, কেমন আছেন? আমি ${businessName} থেকে একটি প্রয়োজনে কথা বলতে কল দিয়েছি।`;
+  } else {
+    agentGreeting = `আসসালামু আলাইকুম, কেমন আছেন? আমি ${businessName} থেকে একটু কথা বলতে কল দিয়েছি।`;
   }
 
   const [callRecord] = await db
