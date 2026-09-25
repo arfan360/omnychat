@@ -30,10 +30,11 @@ interface SpeechRecognitionLike {
   interimResults: boolean;
   onstart: (() => void) | null;
   onend: (() => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
   onresult: ((e: SpeechRecognitionEventLike) => void) | null;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
 }
 
 interface WindowWithSpeech {
@@ -79,6 +80,14 @@ export default function WidgetPage({
   const [callTranscript, setCallTranscript] = useState<{ speaker: string; text: string }[]>([]);
   const [transferMessage, setTransferMessage] = useState<string | null>(null);
 
+  // Active Refs to prevent stale closure bugs in continuous voice turn-taking loop
+  const isCallActiveRef = useRef<boolean>(false);
+  const callIdRef = useRef<string | null>(null);
+  const callStatusRef = useRef<string>("connecting");
+  const isAiSpeakingRef = useRef<boolean>(false);
+  const isCustomerSpeakingRef = useRef<boolean>(false);
+  const transferReminderTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const callDurationRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const callStatusPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -91,6 +100,19 @@ export default function WidgetPage({
   useEffect(() => {
     scrollToBottom();
   }, [messages, callTranscript]);
+
+  // Sync state to refs
+  useEffect(() => {
+    isCallActiveRef.current = isCallActive;
+  }, [isCallActive]);
+
+  useEffect(() => {
+    callIdRef.current = callId;
+  }, [callId]);
+
+  useEffect(() => {
+    callStatusRef.current = callStatus;
+  }, [callStatus]);
 
   // ─── Text Chat Message Sending ───────────────────────────────────────────
   const handleSend = async (textToSend?: string, imageToSend?: string | null) => {
@@ -180,6 +202,7 @@ export default function WidgetPage({
     }
 
     setIsAiSpeaking(true);
+    isAiSpeakingRef.current = true;
 
     try {
       const res = await fetch("/api/voice/synthesize", {
@@ -197,10 +220,12 @@ export default function WidgetPage({
 
         audio.onended = () => {
           setIsAiSpeaking(false);
+          isAiSpeakingRef.current = false;
           onEnd?.();
         };
         audio.onerror = () => {
           setIsAiSpeaking(false);
+          isAiSpeakingRef.current = false;
           onEnd?.();
         };
 
@@ -218,22 +243,29 @@ export default function WidgetPage({
       utterance.lang = "bn-BD";
       utterance.onend = () => {
         setIsAiSpeaking(false);
+        isAiSpeakingRef.current = false;
         onEnd?.();
       };
       utterance.onerror = () => {
         setIsAiSpeaking(false);
+        isAiSpeakingRef.current = false;
         onEnd?.();
       };
       window.speechSynthesis.speak(utterance);
     } else {
       setIsAiSpeaking(false);
+      isAiSpeakingRef.current = false;
       onEnd?.();
     }
   }, [workspaceId]);
 
-  // ─── Live Audio Recognition Loop ─────────────────────────────────────────
-  const startListeningLoop = useCallback(() => {
+  // ─── Continuous Multi-Turn Speech Recognition Loop ───────────────────────
+  // Instantiates a fresh SpeechRecognition on EVERY turn so Android Chrome never fails with InvalidStateError
+  const listenNextTurn = useCallback(() => {
+    if (!isCallActiveRef.current) return;
+    if (callStatusRef.current === "transferring") return;
     if (typeof window === "undefined") return;
+
     const win = window as unknown as WindowWithSpeech;
     const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition;
 
@@ -241,6 +273,11 @@ export default function WidgetPage({
       console.warn("SpeechRecognition not supported in this browser.");
       return;
     }
+
+    // Clean up any stale previous recognizer instance
+    try {
+      speechRecognitionRef.current?.stop();
+    } catch {}
 
     try {
       const recognizer = new SpeechRecognition();
@@ -250,22 +287,44 @@ export default function WidgetPage({
 
       recognizer.onstart = () => {
         setIsCustomerSpeaking(true);
+        isCustomerSpeakingRef.current = true;
       };
 
       recognizer.onend = () => {
         setIsCustomerSpeaking(false);
+        isCustomerSpeakingRef.current = false;
       };
 
-      recognizer.onerror = () => {
+      recognizer.onerror = (e) => {
         setIsCustomerSpeaking(false);
+        isCustomerSpeakingRef.current = false;
+        // If silence or no speech detected, keep listening patiently if call is still active and AI isn't speaking
+        if (
+          isCallActiveRef.current &&
+          callStatusRef.current === "active" &&
+          !isAiSpeakingRef.current
+        ) {
+          setTimeout(() => {
+            listenNextTurn();
+          }, 600);
+        }
       };
 
       recognizer.onresult = async (e: SpeechRecognitionEventLike) => {
         const transcript = e.results[0]?.[0]?.transcript?.trim();
-        if (!transcript) return;
+        if (!transcript) {
+          if (isCallActiveRef.current && callStatusRef.current === "active") {
+            setTimeout(listenNextTurn, 500);
+          }
+          return;
+        }
 
         setIsCustomerSpeaking(false);
+        isCustomerSpeakingRef.current = false;
         setCallTranscript((prev) => [...prev, { speaker: "customer", text: transcript }]);
+
+        const activeCallId = callIdRef.current;
+        if (!activeCallId) return;
 
         // Send turn to backend
         try {
@@ -273,7 +332,7 @@ export default function WidgetPage({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              callId,
+              callId: activeCallId,
               workspaceId,
               transcript,
             }),
@@ -282,33 +341,44 @@ export default function WidgetPage({
           const data = await res.json();
           if (data.reply) {
             setCallTranscript((prev) => [...prev, { speaker: "ai", text: data.reply }]);
+            // Play AI response and IMMEDIATELY trigger next turn listening when finished
             playSpeechAudio(data.reply, () => {
-              // Once AI finishes speaking, resume listening
               setTimeout(() => {
-                if (isCallActive) {
-                  try { recognizer.start(); } catch {}
+                if (isCallActiveRef.current && callStatusRef.current === "active") {
+                  listenNextTurn();
                 }
               }, 400);
             });
+          } else {
+            // Re-arm listening if no reply
+            setTimeout(listenNextTurn, 500);
           }
         } catch (err) {
           console.error("Turn processing error:", err);
+          setTimeout(listenNextTurn, 1000);
         }
       };
 
       speechRecognitionRef.current = recognizer;
       recognizer.start();
     } catch (e) {
-      console.warn("Failed to start speech recognition:", e);
+      console.warn("Failed to start recognizer:", e);
+      setTimeout(() => {
+        if (isCallActiveRef.current && callStatusRef.current === "active") {
+          listenNextTurn();
+        }
+      }, 1000);
     }
-  }, [callId, workspaceId, isCallActive, playSpeechAudio]);
+  }, [workspaceId, playSpeechAudio]);
 
   // ─── Start Call (WhatsApp Style Call Button) ─────────────────────────────
   const handleStartCall = async () => {
     if (!workspaceId) return;
 
     setIsCallActive(true);
+    isCallActiveRef.current = true;
     setCallStatus("connecting");
+    callStatusRef.current = "connecting";
     setCallDuration(0);
     setCallTranscript([]);
     setTransferMessage(null);
@@ -323,68 +393,121 @@ export default function WidgetPage({
       const data = await res.json();
       if (res.ok && data.callId) {
         setCallId(data.callId);
+        callIdRef.current = data.callId;
         setAgentName(data.agentName || "AI Assistant");
         setBusinessName(data.businessName || "Omnichat Store");
         setCallStatus("active");
+        callStatusRef.current = "active";
 
         // Start Call Timer
         callDurationRef.current = setInterval(() => {
           setCallDuration((prev) => prev + 1);
         }, 1000);
 
-        // Speak initial greeting
+        // Speak initial greeting and start multi-turn listening loop
         const greeting = data.greeting || "আসসালামু আলাইকুম! আমি আপনাকে কীভাবে সাহায্য করতে পারি?";
         setCallTranscript([{ speaker: "ai", text: greeting }]);
         playSpeechAudio(greeting, () => {
-          startListeningLoop();
+          listenNextTurn();
         });
       } else {
         alert(data.error || "কল শুরু করা যায়নি। আবার চেষ্টা করুন।");
         setIsCallActive(false);
+        isCallActiveRef.current = false;
       }
     } catch {
       alert("কল কানেক্ট করতে সমস্যা হয়েছে।");
       setIsCallActive(false);
+      isCallActiveRef.current = false;
     }
   };
 
-  // ─── Transfer to Human Agent ─────────────────────────────────────────────
+  // ─── Transfer to Human Agent (Repeats reminder every 5-6s until answered) ──
   const handleTransferToHuman = async () => {
-    if (!callId || !workspaceId) return;
+    const activeCallId = callIdRef.current;
+    if (!activeCallId || !workspaceId) return;
 
     setCallStatus("transferring");
-    setTransferMessage("আমাদের প্রতিনিধিকে রিং করা হচ্ছে... দয়া করে লাইনে থাকুন।");
+    callStatusRef.current = "transferring";
+    const transferNotice = "আপনার কলটি আমাদের একজন প্রতিনিধির কাছে ট্রান্সফার করা হচ্ছে, অনুগ্রহ করে একটু লাইনে থাকুন...";
+    setTransferMessage(transferNotice);
+
+    // Stop current recognition while transferring
+    try {
+      speechRecognitionRef.current?.stop();
+    } catch {}
 
     try {
       const res = await fetch("/api/widget/call/transfer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ callId, workspaceId }),
+        body: JSON.stringify({ callId: activeCallId, workspaceId }),
       });
 
       const data = await res.json();
       if (data.success) {
-        // Voice alert
-        playSpeechAudio("অনুগ্রহ করে লাইনে থাকুন, আমাদের সাপোর্ট টিমকে যুক্ত করা হচ্ছে।");
+        // 1. Play immediate transfer reminder
+        playSpeechAudio(transferNotice);
 
-        // Start polling call status to know when an agent answers
+        // 2. Clear any existing timer and repeat every 5.5s until human answers
+        if (transferReminderTimerRef.current) {
+          clearInterval(transferReminderTimerRef.current);
+        }
+
+        transferReminderTimerRef.current = setInterval(() => {
+          if (
+            callStatusRef.current === "transferring" &&
+            isCallActiveRef.current
+          ) {
+            playSpeechAudio(transferNotice);
+          } else {
+            if (transferReminderTimerRef.current) {
+              clearInterval(transferReminderTimerRef.current);
+              transferReminderTimerRef.current = null;
+            }
+          }
+        }, 5500);
+
+        // 3. Poll call status every 1.5s to detect when agent answers on dashboard
+        if (callStatusPollRef.current) clearInterval(callStatusPollRef.current);
+
         callStatusPollRef.current = setInterval(async () => {
           try {
-            const statusRes = await fetch(`/api/widget/call/status?callId=${callId}&workspaceId=${workspaceId}`);
+            const statusRes = await fetch(
+              `/api/widget/call/status?callId=${activeCallId}&workspaceId=${workspaceId}`
+            );
             if (statusRes.ok) {
               const statusData = await statusRes.json();
               if (statusData.isAnsweredByAgent) {
+                // STOP THE REPEATING REMINDER
+                if (transferReminderTimerRef.current) {
+                  clearInterval(transferReminderTimerRef.current);
+                  transferReminderTimerRef.current = null;
+                }
+                if (callStatusPollRef.current) {
+                  clearInterval(callStatusPollRef.current);
+                  callStatusPollRef.current = null;
+                }
+
                 setCallStatus("agent_connected");
-                setTransferMessage(`প্রতিনিধি (${statusData.transferredTo}) কলটি রিসিভ করেছেন!`);
-                if (callStatusPollRef.current) clearInterval(callStatusPollRef.current);
+                callStatusRef.current = "agent_connected";
+                const agentNameStr = statusData.transferredTo || "প্রতিনিধি";
+                setTransferMessage(`✅ প্রতিনিধি (${agentNameStr}) যুক্ত হয়েছেন!`);
+
+                // Voice announcement that agent is connected
+                playSpeechAudio(`আমাদের প্রতিনিধি ${agentNameStr} কলটি রিসিভ করেছেন। আপনি এখন কথা বলুন।`, () => {
+                  listenNextTurn();
+                });
               }
             }
           } catch {}
-        }, 2000);
+        }, 1500);
       }
     } catch {
       setTransferMessage("ট্রান্সফারে সাময়িক সমস্যা। AI পুনরায় সাহায্য করছে।");
       setCallStatus("active");
+      callStatusRef.current = "active";
+      listenNextTurn();
     }
   };
 
@@ -392,6 +515,11 @@ export default function WidgetPage({
   const handleEndCall = async () => {
     if (callDurationRef.current) clearInterval(callDurationRef.current);
     if (callStatusPollRef.current) clearInterval(callStatusPollRef.current);
+    if (transferReminderTimerRef.current) {
+      clearInterval(transferReminderTimerRef.current);
+      transferReminderTimerRef.current = null;
+    }
+
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
       currentAudioRef.current = null;
@@ -403,17 +531,21 @@ export default function WidgetPage({
       speechRecognitionRef.current?.stop();
     } catch {}
 
-    if (callId && workspaceId) {
+    const activeCallId = callIdRef.current;
+    if (activeCallId && workspaceId) {
       fetch("/api/widget/call/status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ callId, workspaceId, durationSeconds: callDuration }),
+        body: JSON.stringify({ callId: activeCallId, workspaceId, durationSeconds: callDuration }),
       }).catch(() => {});
     }
 
     setIsCallActive(false);
+    isCallActiveRef.current = false;
     setCallStatus("ended");
+    callStatusRef.current = "ended";
     setCallId(null);
+    callIdRef.current = null;
   };
 
   // Toggle voice typing in chat
@@ -469,39 +601,39 @@ export default function WidgetPage({
   }
 
   return (
-    <div className="flex flex-col h-screen bg-[#efeae2] dark:bg-[#0b141a] font-sans overflow-hidden select-none relative">
+    <div className="flex flex-col h-screen bg-[#efeae2] dark:bg-[#0b141a] font-sans overflow-hidden select-none relative w-full">
       
       {/* ──────────────────────────────────────────────────────────────────────────
           1. WHATSAPP EMERALD HEADER
       ────────────────────────────────────────────────────────────────────────── */}
-      <div className="px-4 py-3 bg-[#075E54] dark:bg-[#202c33] text-white flex items-center justify-between shadow-md z-10">
-        <div className="flex items-center gap-3">
-          <div className="relative">
+      <div className="px-3.5 py-2.5 bg-[#075E54] dark:bg-[#202c33] text-white flex items-center justify-between shadow-md z-10 w-full">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="relative shrink-0">
             <div className="w-10 h-10 rounded-full bg-[#128C7E] flex items-center justify-center text-lg font-bold border border-white/20 shadow-inner">
               🛍️
             </div>
             <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#25D366] border-2 border-[#075E54]"></span>
           </div>
 
-          <div>
-            <h3 className="text-sm font-bold leading-tight flex items-center gap-1.5">
-              {businessName}
-              <span className="text-[10px] bg-[#25D366]/20 text-[#25D366] px-1.5 py-0.2 rounded-full font-medium">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold leading-tight flex items-center gap-1.5 truncate">
+              <span className="truncate">{businessName}</span>
+              <span className="text-[10px] bg-[#25D366]/20 text-[#25D366] px-1.5 py-0.2 rounded-full font-medium shrink-0">
                 Verified
               </span>
             </h3>
-            <span className="text-[11px] text-emerald-100/90 flex items-center gap-1">
+            <span className="text-[11px] text-emerald-100/90 flex items-center gap-1 truncate">
               AI & লাইভ সাপোর্ট অনলাইন
             </span>
           </div>
         </div>
 
         {/* Header Action: WhatsApp Audio Call Button */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={handleStartCall}
-            className="p-2.5 rounded-full bg-[#25D366] hover:bg-[#20ba5a] active:scale-95 text-white shadow-md transition flex items-center gap-1.5 cursor-pointer font-bold text-xs"
+            className="p-2.5 rounded-full bg-[#25D366] hover:bg-[#20ba5a] active:scale-95 text-white shadow-md transition flex items-center gap-1.5 cursor-pointer font-bold text-xs shrink-0"
             title="লাইভ অডিও কল করুন"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
@@ -522,7 +654,7 @@ export default function WidgetPage({
           backgroundSize: "24px 24px",
         }}
       >
-        <div className="text-center my-2">
+        <div className="text-center my-1.5">
           <span className="text-[10px] bg-[#d1d7db]/70 dark:bg-[#182229] text-neutral-600 dark:text-neutral-400 px-3 py-1 rounded-lg uppercase tracking-wide font-medium shadow-2xs">
             আজকের কথোপকথন
           </span>
@@ -604,15 +736,15 @@ export default function WidgetPage({
       )}
 
       {/* ──────────────────────────────────────────────────────────────────────────
-          3. WHATSAPP INPUT BAR
+          3. WHATSAPP INPUT BAR (Mobile-Optimized & Impossible to Overflow)
       ────────────────────────────────────────────────────────────────────────── */}
-      <div className="p-2.5 bg-[#f0f2f5] dark:bg-[#202c33] border-t border-neutral-200 dark:border-neutral-700">
+      <div className="p-2 bg-[#f0f2f5] dark:bg-[#202c33] border-t border-neutral-200 dark:border-neutral-700 w-full">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             handleSend();
           }}
-          className="flex items-center gap-2"
+          className="flex items-center gap-1.5 w-full"
         >
           <input
             type="file"
@@ -622,50 +754,70 @@ export default function WidgetPage({
             className="hidden"
           />
 
-          {/* Camera / Image Attachment */}
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="p-2 rounded-full text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition cursor-pointer text-base"
-            title="পণ্যের ছবি পাঠান"
-          >
-            📷
-          </button>
+          {/* White Rounded Input Pill Container */}
+          <div className="flex-1 min-w-0 flex items-center bg-white dark:bg-[#2a3942] rounded-full px-2.5 py-1.5 shadow-2xs gap-1 border border-black/5 dark:border-white/5">
+            {/* Camera / Image Attachment */}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="p-1 rounded-full text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 transition cursor-pointer text-base shrink-0"
+              title="পণ্যের ছবি পাঠান"
+            >
+              📷
+            </button>
 
-          {/* Message Input */}
-          <input
-            type="text"
-            placeholder="একটি মেসেজ লিখুন..."
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            className="flex-1 px-4 py-2.5 text-[12.5px] rounded-full border-none bg-white dark:bg-[#2a3942] text-[#111b21] dark:text-[#e9edef] focus:outline-hidden shadow-2xs placeholder:text-neutral-400"
-          />
+            {/* Message Text Input */}
+            <input
+              type="text"
+              placeholder="একটি মেসেজ লিখুন..."
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              className="flex-1 min-w-0 bg-transparent border-none text-[13px] text-[#111b21] dark:text-[#e9edef] focus:outline-none placeholder:text-neutral-400"
+            />
 
-          {/* Voice Typing Mic */}
-          <button
-            type="button"
-            onClick={toggleChatMic}
-            className={`p-2.5 rounded-full transition cursor-pointer text-base ${
-              isListeningMic
-                ? "bg-red-500 text-white animate-pulse"
-                : "text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700"
-            }`}
-            title="মুখে বলে লিখুন"
-          >
-            🎙️
-          </button>
+            {/* In-pill voice typing mic icon if user has typed something */}
+            {inputText.trim() && (
+              <button
+                type="button"
+                onClick={toggleChatMic}
+                className={`p-1 text-sm rounded-full transition cursor-pointer shrink-0 ${
+                  isListeningMic
+                    ? "text-red-500 animate-pulse font-bold"
+                    : "text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300"
+                }`}
+                title="মুখে বলে লিখুন"
+              >
+                🎙️
+              </button>
+            )}
+          </div>
 
-          {/* Send Button */}
-          <button
-            type="submit"
-            disabled={(!inputText.trim() && !selectedImage) || sending}
-            className="p-2.5 w-10 h-10 rounded-full bg-[#25D366] hover:bg-[#20ba5a] text-white flex items-center justify-center cursor-pointer disabled:opacity-40 transition shadow-md"
-            title="পাঠান"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-            </svg>
-          </button>
+          {/* Action Button: Send if has text/image, otherwise Mic (Authentic WhatsApp UX) */}
+          {inputText.trim() || selectedImage ? (
+            <button
+              type="submit"
+              disabled={sending}
+              className="w-10 h-10 shrink-0 rounded-full bg-[#25D366] hover:bg-[#20ba5a] active:scale-95 text-white flex items-center justify-center cursor-pointer shadow-md transition disabled:opacity-50"
+              title="পাঠান"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={toggleChatMic}
+              className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center cursor-pointer shadow-md transition active:scale-95 text-base ${
+                isListeningMic
+                  ? "bg-red-500 text-white animate-pulse"
+                  : "bg-[#25D366] hover:bg-[#20ba5a] text-white"
+              }`}
+              title="মুখে বলে লিখুন"
+            >
+              🎙️
+            </button>
+          )}
         </form>
       </div>
 
@@ -673,9 +825,9 @@ export default function WidgetPage({
           4. WHATSAPP LIVE IN-BROWSER AUDIO CALL OVERLAY
       ────────────────────────────────────────────────────────────────────────── */}
       {isCallActive && (
-        <div className="absolute inset-0 bg-[#075E54] dark:bg-[#111b21] text-white z-50 flex flex-col justify-between p-5 animate-fade-in">
+        <div className="absolute inset-0 bg-[#075E54] dark:bg-[#111b21] text-white z-50 flex flex-col justify-between p-5 animate-fade-in w-full">
           {/* Call Header */}
-          <div className="text-center pt-4">
+          <div className="text-center pt-3">
             <span className="text-[11px] font-mono tracking-widest text-[#25D366] bg-black/20 px-3 py-1 rounded-full border border-white/10 uppercase">
               ইন-ব্রাউজার লাইভ কল
             </span>
@@ -684,7 +836,9 @@ export default function WidgetPage({
               {callStatus === "connecting"
                 ? "কানেক্ট হচ্ছে..."
                 : callStatus === "transferring"
-                ? "প্রতিনিধির জন্য রিং হচ্ছে..."
+                ? "🔔 প্রতিনিধির জন্য রিং হচ্ছে..."
+                : callStatus === "agent_connected"
+                ? `প্রতিনিধি লাইনে আছেন • ${formatTimer(callDuration)}`
                 : `কল চলছে • ${formatTimer(callDuration)}`}
             </p>
           </div>
@@ -692,7 +846,7 @@ export default function WidgetPage({
           {/* Pulsing Avatar */}
           <div className="my-auto text-center flex flex-col items-center">
             <div className="relative">
-              {(isAiSpeaking || isCustomerSpeaking || callStatus === "connecting") && (
+              {(isAiSpeaking || isCustomerSpeaking || callStatus === "connecting" || callStatus === "transferring") && (
                 <div className="absolute inset-0 rounded-full bg-[#25D366]/30 animate-ping"></div>
               )}
               <div className="w-24 h-24 rounded-full bg-[#128C7E] border-4 border-white/20 flex items-center justify-center text-4xl shadow-2xl relative z-10">
@@ -702,7 +856,9 @@ export default function WidgetPage({
 
             <p className="text-sm font-semibold mt-4 text-emerald-200">
               {callStatus === "agent_connected"
-                ? "সাপোর্ট প্রতিনিধি সংযুক্ত আছেন"
+                ? "সাপোর্ট প্রতিনিধি সংযুক্ত আছেন (কথা বলুন)"
+                : callStatus === "transferring"
+                ? "ড্যাশবোর্ডে রিং হচ্ছে... প্রতিনিধি যুক্ত হওয়ার অপেক্ষা"
                 : isAiSpeaking
                 ? "🤖 এআই কথা বলছে..."
                 : isCustomerSpeaking
@@ -711,7 +867,7 @@ export default function WidgetPage({
             </p>
 
             {transferMessage && (
-              <div className="mt-3 px-3 py-1.5 bg-black/30 border border-emerald-400/40 rounded-xl text-xs text-emerald-300 animate-pulse max-w-xs">
+              <div className="mt-3 px-3.5 py-2 bg-black/35 border border-emerald-400/50 rounded-xl text-xs text-emerald-200 animate-pulse max-w-xs text-center leading-relaxed">
                 {transferMessage}
               </div>
             )}
@@ -730,7 +886,7 @@ export default function WidgetPage({
           </div>
 
           {/* Call Controls */}
-          <div className="flex flex-col gap-3 pb-2">
+          <div className="flex flex-col gap-3 pb-2 w-full">
             {callStatus === "active" && (
               <button
                 type="button"
@@ -747,7 +903,7 @@ export default function WidgetPage({
               <button
                 type="button"
                 onClick={() => setIsMuted(!isMuted)}
-                className={`p-3.5 rounded-full transition cursor-pointer ${
+                className={`p-3.5 rounded-full transition cursor-pointer shrink-0 ${
                   isMuted
                     ? "bg-red-500 text-white"
                     : "bg-white/10 hover:bg-white/20 text-white"
@@ -761,7 +917,7 @@ export default function WidgetPage({
               <button
                 type="button"
                 onClick={handleEndCall}
-                className="p-4 rounded-full bg-red-600 hover:bg-red-700 active:scale-90 text-white shadow-2xl transition cursor-pointer"
+                className="p-4 rounded-full bg-red-600 hover:bg-red-700 active:scale-90 text-white shadow-2xl transition cursor-pointer shrink-0"
                 title="কল শেষ করুন"
               >
                 <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
