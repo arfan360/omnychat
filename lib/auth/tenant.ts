@@ -14,6 +14,7 @@ export interface WorkspaceSummary {
   id: string;
   name: string;
   slug: string;
+  status: string;
   role: string;
 }
 
@@ -43,6 +44,7 @@ export async function getUserWorkspaces(userId: string): Promise<WorkspaceSummar
           id: workspaces.id,
           name: workspaces.name,
           slug: workspaces.slug,
+          status: workspaces.status,
           role: workspaceMembers.role,
         })
         .from(workspaceMembers)

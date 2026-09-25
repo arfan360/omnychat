@@ -5,6 +5,7 @@ import { workspaces, workspaceMembers } from "@/db/schema.core";
 import { eq } from "drizzle-orm";
 import { hashPassword } from "@/lib/auth/password";
 import { createSession } from "@/lib/auth/session";
+import { isSuperAdminEmail } from "@/lib/auth/super-admin";
 import { z } from "zod";
 
 const SignupSchema = z.object({
@@ -33,12 +34,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Failed to create account." }, { status: 500 });
   }
 
-  const slug = `${businessName.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").slice(0, 40) || "workspace"}-${user.id.slice(0, 6)}`;
+  const isSuper = isSuperAdminEmail(email);
+  const status = isSuper ? "active" : "pending";
+  const cleanPrefix = businessName.toLowerCase().replace(/[^a-z0-9]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "workspace";
+  const slug = `${cleanPrefix}-${Math.random().toString(36).slice(2, 7)}`;
 
   const [workspace] = await db
     .insert(workspaces)
-    .values({ name: businessName || "My Business", slug })
-    .returning({ id: workspaces.id });
+    .values({ name: businessName || "My Business", slug, status })
+    .returning({ id: workspaces.id, status: workspaces.status });
 
   if (!workspace) {
     return NextResponse.json({ error: "Failed to create workspace." }, { status: 500 });

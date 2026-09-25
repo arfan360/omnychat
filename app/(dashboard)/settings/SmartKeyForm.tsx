@@ -222,6 +222,8 @@ export function SmartKeyForm({ saveProviderKey, hasExistingKey }: SmartKeyFormPr
   const [isPending, startTransition] = useTransition();
   const [saved, setSaved] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isTesting, setIsTesting] = useState(false);
+  const [testFeedback, setTestFeedback] = useState<{ success: boolean; message: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
   // Auto-detection when key is typed or pasted
@@ -237,6 +239,7 @@ export function SmartKeyForm({ saveProviderKey, hasExistingKey }: SmartKeyFormPr
     setApiKey(value);
     setSaved(false);
     setErrorMessage(null);
+    setTestFeedback(null);
     const auto = detectProviderAndModel(value);
     if (auto) {
       // Auto-switch model to the best model for this detected key if current model is of a different provider
@@ -251,6 +254,47 @@ export function SmartKeyForm({ saveProviderKey, hasExistingKey }: SmartKeyFormPr
     setSelectedModelId(modelId);
     setSaved(false);
     setErrorMessage(null);
+    setTestFeedback(null);
+  }
+
+  // Live Diagnostics Test Key function
+  async function handleTestKey() {
+    if (!apiKey.trim()) {
+      setErrorMessage("দয়া করে টেস্ট করার জন্য API Key লিখুন বা পেস্ট করুন।");
+      return;
+    }
+
+    setIsTesting(true);
+    setTestFeedback(null);
+    setErrorMessage(null);
+
+    const effectiveProvider = detectedInfo?.providerId || activeModel.providerId;
+    const effectiveModel = selectedModelId;
+
+    try {
+      const res = await fetch("/api/ai/test-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: effectiveProvider,
+          model: effectiveModel,
+          apiKey: apiKey.trim(),
+        }),
+      });
+
+      const data = await res.json();
+      setTestFeedback({
+        success: data.success,
+        message: data.message || (data.success ? "কী সফলভাবে যাচাই হয়েছে।" : "যাচাইকরণে ত্রুটি।"),
+      });
+    } catch {
+      setTestFeedback({
+        success: false,
+        message: "নেটওয়ার্ক সমস্যার কারণে টেস্ট করা যায়নি। দয়া করে সংযোগ চেক করুন।",
+      });
+    } finally {
+      setIsTesting(false);
+    }
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -417,6 +461,29 @@ export function SmartKeyForm({ saveProviderKey, hasExistingKey }: SmartKeyFormPr
           </div>
         )}
 
+        {/* Live Diagnostics Test Feedback Banner */}
+        {testFeedback && (
+          <div
+            className={`rounded-2xl border p-4 text-xs transition animate-fade-in ${
+              testFeedback.success
+                ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200"
+                : "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200"
+            }`}
+          >
+            <div className="flex items-start gap-2.5">
+              <span className="text-xl shrink-0">{testFeedback.success ? "✅" : "⚠️"}</span>
+              <div className="space-y-1">
+                <p className="font-bold text-[13px] leading-snug">{testFeedback.message}</p>
+                <p className="text-[11px] opacity-80">
+                  {testFeedback.success
+                    ? "আপনার মডেলটি সম্পূর্ণ প্রস্তুত। নিচের সেভ বাটনে চাপ দিন।"
+                    : "দয়া করে উপরের নির্দেশনাটি লক্ষ্য করুন এবং সঠিক Key বা মডেল নির্বাচন করুন।"}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Error message display */}
         {errorMessage && (
           <div className="rounded-xl border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
@@ -425,29 +492,50 @@ export function SmartKeyForm({ saveProviderKey, hasExistingKey }: SmartKeyFormPr
           </div>
         )}
 
-        {/* Save button */}
-        <button
-          type="submit"
-          disabled={!apiKey.trim() || isPending}
-          className="w-full rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold py-3.5 transition shadow-sm hover:shadow-md cursor-pointer flex items-center justify-center gap-2"
-        >
-          {isPending ? (
-            <>
-              <span className="animate-spin">⏳</span>
-              <span>সংরক্ষণ হচ্ছে...</span>
-            </>
-          ) : saved ? (
-            <>
-              <span>✅</span>
-              <span>সফলভাবে সংরক্ষিত হয়েছে!</span>
-            </>
-          ) : (
-            <>
-              <span>💾</span>
-              <span>{activeModel.name} Key সংরক্ষণ করুন</span>
-            </>
-          )}
-        </button>
+        {/* Action Buttons: Test Key & Save Key */}
+        <div className="flex flex-col sm:flex-row items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleTestKey}
+            disabled={!apiKey.trim() || isTesting || isPending}
+            className="w-full sm:w-auto px-5 py-3.5 rounded-xl border border-neutral-300 dark:border-neutral-700 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-bold transition flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer shadow-2xs shrink-0"
+          >
+            {isTesting ? (
+              <>
+                <span className="animate-spin">⏳</span>
+                <span>টেস্ট চলছে...</span>
+              </>
+            ) : (
+              <>
+                <span>⚡</span>
+                <span>API Key টেস্ট করুন</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="submit"
+            disabled={!apiKey.trim() || isPending}
+            className="flex-1 w-full rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold py-3.5 transition shadow-sm hover:shadow-md cursor-pointer flex items-center justify-center gap-2"
+          >
+            {isPending ? (
+              <>
+                <span className="animate-spin">⏳</span>
+                <span>সংরক্ষণ হচ্ছে...</span>
+              </>
+            ) : saved ? (
+              <>
+                <span>✅</span>
+                <span>সফলভাবে সংরক্ষিত হয়েছে!</span>
+              </>
+            ) : (
+              <>
+                <span>💾</span>
+                <span>{activeModel.name} Key সংরক্ষণ করুন</span>
+              </>
+            )}
+          </button>
+        </div>
 
         {/* Security & Free tier guidance footer */}
         <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 flex flex-col sm:flex-row items-center justify-between text-[11px] text-neutral-400 dark:text-neutral-500 gap-2">
