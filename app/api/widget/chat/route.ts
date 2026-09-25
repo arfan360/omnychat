@@ -142,7 +142,8 @@ export async function POST(req: NextRequest) {
       attachments,
     });
     aiReplyText = aiResult.reply;
-  } catch {
+  } catch (err) {
+    console.error("Widget chat AI generation error:", err);
     aiReplyText = `ধন্যবাদ আপনার বার্তার জন্য। আমরা শীঘ্রই আপনার সাথে যোগাযোগ করব।`;
   }
 

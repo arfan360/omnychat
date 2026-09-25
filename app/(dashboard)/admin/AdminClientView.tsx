@@ -35,17 +35,24 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
   const [createError, setCreateError] = useState<string | null>(null);
   const [createdSuccess, setCreatedSuccess] = useState<string | null>(null);
 
+  const [fetchError, setFetchError] = useState<string | null>(null);
+
   // Fetch all stores
   const fetchStores = async () => {
     setLoading(true);
+    setFetchError(null);
     try {
       const res = await fetch("/api/admin/workspaces");
       if (res.ok) {
         const data = await res.json();
         setStores(data.stores || []);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setFetchError(data.error || `সার্ভার রেসপন্স ত্রুটি: ${res.status}`);
       }
     } catch (e) {
       console.error("Failed to fetch stores:", e);
+      setFetchError("নেটওয়ার্ক সমস্যার কারণে দোকান তালিকা লোড করা যায়নি।");
     } finally {
       setLoading(false);
     }
@@ -191,6 +198,28 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
         </button>
       </div>
 
+      {fetchError && (
+        <div className="p-4 bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-red-700 dark:text-red-300">
+          <div>
+            <div className="font-bold flex items-center gap-1.5 text-sm">
+              <span>⚠️</span>
+              <span>দোকান ডেটা লোড করতে সমস্যা হয়েছে</span>
+            </div>
+            <p className="mt-1 text-xs opacity-90">{fetchError}</p>
+            <p className="mt-0.5 text-[11px] opacity-75">
+              অনুমোদিত সুপার এডমিন ইমেইল ও superadmin.com ডোমেন নিশ্চিত করুন।
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={fetchStores}
+            className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-semibold shadow-xs transition cursor-pointer self-end sm:self-auto"
+          >
+            আবার চেষ্টা করুন (Retry)
+          </button>
+        </div>
+      )}
+
       {/* Metric Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xs">
@@ -319,6 +348,12 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-neutral-400">
                     লোড হচ্ছে...
+                  </td>
+                </tr>
+              ) : fetchError ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-red-500 font-medium">
+                    ⚠️ {fetchError}
                   </td>
                 </tr>
               ) : filteredStores.length === 0 ? (

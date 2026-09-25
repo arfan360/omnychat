@@ -88,17 +88,15 @@ export const PROVIDER_REGISTRY: ProviderInfo[] = [
     name: "Google Gemini",
     logo: "🔵",
     color: "text-blue-600",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: "gemini-flash-lite-latest",
     models: [
-      "gemini-2.5-flash",
-      "gemini-2.5-pro",
-      "gemini-2.0-flash",
-      "gemini-1.5-flash",
-      "gemini-1.5-pro",
-      "gemini-3.8-flash",
-      "gemini-3.6-flash",
-      "gemini-3.7-flash",
+      "gemini-flash-lite-latest",
       "gemini-3.5-flash-lite",
+      "gemini-flash-latest",
+      "gemini-3.8-flash",
+      "gemini-3.5-flash",
+      "gemini-3.7-flash",
+      "gemini-3.6-flash",
     ],
     keyPrefixes: ["AQ.", "AIza"],
     keyPlaceholder: "AQ.Ab… / AIzaSy…",
@@ -231,10 +229,15 @@ export async function getWorkspaceProviderKey(
 
   if (!row) return null;
 
-  const apiKey = decryptSecret({ ciphertext: row.encryptedKey, iv: row.keyIv, tag: row.keyTag });
-  // label stores "provider:model" or just provider name
-  const [, model] = row.label.includes(":") ? row.label.split(":") : [null, undefined];
-  return { provider: row.provider as AiProviderName, apiKey, model };
+  try {
+    const apiKey = decryptSecret({ ciphertext: row.encryptedKey, iv: row.keyIv, tag: row.keyTag });
+    // label stores "provider:model" or just provider name
+    const [, model] = row.label.includes(":") ? row.label.split(":") : [null, undefined];
+    return { provider: row.provider as AiProviderName, apiKey, model };
+  } catch (err) {
+    console.error(`[AI Provider] Decryption failed for workspace ${workspaceId}:`, err);
+    return null;
+  }
 }
 
 // ─── Model resolution ─────────────────────────────────────────────────────────
@@ -243,12 +246,24 @@ export async function completeForWorkspace(
   workspaceId: string,
   req: CompletionRequest
 ): Promise<CompletionResult> {
-  const keyRecord = await getWorkspaceProviderKey(workspaceId);
+  let keyRecord = await getWorkspaceProviderKey(workspaceId);
   if (!keyRecord) {
-    throw new Error(
-      `Workspace ${workspaceId} has no active AI provider key configured. ` +
-        `Add one under Settings → AI Provider before enabling AI replies.`
-    );
+    const systemGeminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+    const systemOpenAiKey = process.env.OPENAI_API_KEY;
+    const systemGroqKey = process.env.GROQ_API_KEY;
+
+    if (systemGeminiKey) {
+      keyRecord = { provider: "google", apiKey: systemGeminiKey, model: "gemini-2.5-flash" };
+    } else if (systemOpenAiKey) {
+      keyRecord = { provider: "openai", apiKey: systemOpenAiKey, model: "gpt-4o-mini" };
+    } else if (systemGroqKey) {
+      keyRecord = { provider: "groq", apiKey: systemGroqKey, model: "llama-3.3-70b-versatile" };
+    } else {
+      throw new Error(
+        `Workspace ${workspaceId} has no active AI provider key configured. ` +
+          `Add one under Settings → AI Provider before enabling AI replies.`
+      );
+    }
   }
 
   const providerInfo = PROVIDER_REGISTRY.find((p) => p.id === keyRecord.provider);
@@ -268,14 +283,13 @@ export async function completeForWorkspace(
   
   if (keyRecord.provider === "google") {
     const googleFallbacks = [
-      "gemini-2.5-flash",
-      "gemini-2.0-flash",
-      "gemini-1.5-flash",
-      "gemini-3.6-flash",
-      "gemini-3.7-flash",
-      "gemini-3.8-flash",
+      "gemini-flash-lite-latest",
       "gemini-3.5-flash-lite",
-      "gemini-1.5-pro",
+      "gemini-flash-latest",
+      "gemini-3.8-flash",
+      "gemini-3.5-flash",
+      "gemini-3.7-flash",
+      "gemini-3.6-flash",
     ];
     for (const fb of googleFallbacks) {
       if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
@@ -307,6 +321,7 @@ export async function completeForWorkspace(
         messages: req.history,
         tools,
         maxOutputTokens: req.maxTokens ?? 1500,
+        maxRetries: 0,
       });
 
       let replyText = result.text.trim();

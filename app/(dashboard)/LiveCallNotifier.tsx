@@ -10,43 +10,92 @@ interface RingingCall {
   transferredTo?: string | null;
 }
 
+interface CallMessage {
+  id: string;
+  speaker: "customer" | "ai" | "human" | "system";
+  transcriptText: string;
+  createdAt: string;
+}
+
+let sharedNotifierAudioCtx: AudioContext | null = null;
+
+function getSharedNotifierAudio(): AudioContext | null {
+  try {
+    if (!sharedNotifierAudioCtx || sharedNotifierAudioCtx.state === "closed") {
+      const AudioContextClass =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (AudioContextClass) {
+        sharedNotifierAudioCtx = new AudioContextClass();
+      }
+    }
+    if (sharedNotifierAudioCtx && sharedNotifierAudioCtx.state === "suspended") {
+      sharedNotifierAudioCtx.resume().catch(() => {});
+    }
+    return sharedNotifierAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Universal In-Browser Sound Generator for Incoming Calls.
- * Uses Web Audio API oscillator synthesis so it works 100% offline and never fails.
+ * Universal In-Browser Realistic Telephone Sound Generator for Incoming Calls.
+ * Uses Web Audio API dual-tone multi-frequency synthesis (Bell Phone Ring: 440Hz + 480Hz).
+ * Double pulse: Ring (0.35s) -> Pause (0.15s) -> Ring (0.35s)
  */
 function playIncomingRingTone() {
   try {
-    const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioContextClass) return;
-    const ctx = new AudioContextClass();
+    const ctx = getSharedNotifierAudio();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
 
+    const now = ctx.currentTime;
+    // Burst 1
+    playRingBurst(ctx, now);
+    // Burst 2
+    playRingBurst(ctx, now + 0.45);
+  } catch {
+    // Graceful fallback
+  }
+}
+
+function playRingBurst(ctx: AudioContext, startTime: number) {
+  try {
     const osc1 = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
     const gain = ctx.createGain();
 
     osc1.type = "sine";
-    osc1.frequency.setValueAtTime(440, ctx.currentTime); // A4
-    osc1.frequency.setValueAtTime(480, ctx.currentTime + 0.1);
-
+    osc1.frequency.setValueAtTime(440, startTime); // Standard Phone Bell Tone
     osc2.type = "sine";
-    osc2.frequency.setValueAtTime(520, ctx.currentTime);
-    osc2.frequency.setValueAtTime(560, ctx.currentTime + 0.1);
+    osc2.frequency.setValueAtTime(480, startTime);
 
-    gain.gain.setValueAtTime(0.2, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.8);
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.exponentialRampToValueAtTime(0.25, startTime + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.35);
 
     osc1.connect(gain);
     osc2.connect(gain);
     gain.connect(ctx.destination);
 
-    osc1.start();
-    osc2.start();
-    osc1.stop(ctx.currentTime + 0.8);
-    osc2.stop(ctx.currentTime + 0.8);
+    osc1.start(startTime);
+    osc2.start(startTime);
+    osc1.stop(startTime + 0.35);
+    osc2.stop(startTime + 0.35);
   } catch {
-    // Audio context may require initial user gesture
+    // Ignore error
   }
 }
+
+const QUICK_REPLIES = [
+  "👋 হ্যালো, জি বলুন",
+  "🤝 কীভাবে সহযোগিতা করতে পারি?",
+  "⏳ ১ মিনিট অপেক্ষা করুন দয়া করে",
+  "✅ জি ভাইয়া, ঠিক আছে",
+  "🙏 ধন্যবাদ যোগাযোগের জন্য",
+];
 
 export default function LiveCallNotifier() {
   const [ringingCalls, setRingingCalls] = useState<RingingCall[]>([]);
@@ -54,8 +103,57 @@ export default function LiveCallNotifier() {
   const [isAnswering, setIsAnswering] = useState(false);
   const [isTalkingWithCustomer, setIsTalkingWithCustomer] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
+  const [conversation, setConversation] = useState<CallMessage[]>([]);
+  const [inputText, setTextInput] = useState("");
+  const [isMicListening, setIsMicListening] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [isSendingVoice, setIsSendingVoice] = useState(false);
+  const [isRecordingAudioClip, setIsRecordingAudioClip] = useState(false);
+
   const durationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const ringAudioIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const messagesPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const playedCustomerMsgIdsRef = useRef<Set<string>>(new Set());
+  const currentCustomerAudioRef = useRef<HTMLAudioElement | null>(null);
+  const activeCallIdRef = useRef<string | null>(null);
+  const workspaceIdRef = useRef<string | null>(null);
+  const isMicListeningRef = useRef(false);
+
+  // Audio / Mic Refs
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+  const speechRecognizerRef = useRef<any>(null);
+
+  useEffect(() => {
+    activeCallIdRef.current = activeCallId;
+  }, [activeCallId]);
+
+  useEffect(() => {
+    isMicListeningRef.current = isMicListening;
+  }, [isMicListening]);
+
+  // Auto-scroll chat to bottom
+  useEffect(() => {
+    chatScrollRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [conversation]);
+
+  // Ensure AudioContext is unlocked on first user gesture
+  useEffect(() => {
+    const unlock = () => {
+      getSharedNotifierAudio();
+    };
+    window.addEventListener("pointerdown", unlock, { once: true });
+    window.addEventListener("keydown", unlock, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
 
   // Poll for incoming web calls waiting for human agent
   const checkIncomingCalls = useCallback(async () => {
@@ -63,6 +161,9 @@ export default function LiveCallNotifier() {
       const res = await fetch("/api/inbox/live-calls");
       if (!res.ok) return;
       const data = await res.json();
+      if (data.workspaceId) {
+        workspaceIdRef.current = data.workspaceId;
+      }
       const calls: RingingCall[] = data.calls || [];
       setRingingCalls(calls);
     } catch {
@@ -92,6 +193,323 @@ export default function LiveCallNotifier() {
     };
   }, [ringingCalls.length, isTalkingWithCustomer]);
 
+  // ─── Play Customer Voice to Representative ───────────────────────────────
+  const playCustomerSpeechAudio = useCallback(async (text: string) => {
+    const cleanText = text.replace(/[*#`_]/g, "").trim();
+    if (!cleanText) return;
+
+    try {
+      const res = await fetch("/api/voice/synthesize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: cleanText,
+          voiceId: "bn-BD-PradeepNeural",
+          workspaceId: workspaceIdRef.current || undefined,
+        }),
+      });
+
+      const contentType = res.headers.get("content-type");
+      if (res.ok && contentType && (contentType.includes("audio") || contentType.includes("mpeg"))) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        currentCustomerAudioRef.current = audio;
+        await audio.play();
+        return;
+      }
+    } catch (e) {
+      console.warn("TTS synthesis error on dashboard:", e);
+    }
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.lang = "bn-BD";
+      window.speechSynthesis.speak(utterance);
+    }
+  }, []);
+
+  // ─── Send Agent Text Speech to Customer ──────────────────────────────────
+  const sendAgentSpeech = useCallback(async (text: string) => {
+    const currentCallId = activeCallIdRef.current;
+    if (!text.trim() || !currentCallId) return;
+    setIsSending(true);
+
+    try {
+      const res = await fetch("/api/inbox/live-calls", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          callId: currentCallId,
+          action: "speak",
+          text: text.trim(),
+        }),
+      });
+      if (res.ok) {
+        setTextInput("");
+        setIsSendingVoice(true);
+        setTimeout(() => setIsSendingVoice(false), 2000);
+      }
+    } catch (e) {
+      console.error("Failed to send agent speech:", e);
+    } finally {
+      setIsSending(false);
+    }
+  }, []);
+
+  // ─── Real-Time Speech Recognition for Representative ─────────────────────
+  const startAgentSpeechRecognizer = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const win = window as any;
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) return;
+
+    try {
+      speechRecognizerRef.current?.stop();
+    } catch {}
+
+    try {
+      const recognizer = new SpeechRec();
+      recognizer.lang = "bn-BD";
+      recognizer.continuous = true;
+      recognizer.interimResults = false;
+
+      recognizer.onresult = (e: any) => {
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          if (e.results[i].isFinal) {
+            const transcript = e.results[i][0]?.transcript?.trim();
+            if (transcript) {
+              sendAgentSpeech(transcript);
+            }
+          }
+        }
+      };
+
+      recognizer.onerror = () => {
+        // Silent recovery
+      };
+
+      recognizer.onend = () => {
+        if (activeCallIdRef.current && isMicListeningRef.current) {
+          setTimeout(() => {
+            if (activeCallIdRef.current && isMicListeningRef.current) {
+              try {
+                recognizer.start();
+              } catch {}
+            }
+          }, 300);
+        }
+      };
+
+      recognizer.start();
+      speechRecognizerRef.current = recognizer;
+    } catch (e) {
+      console.warn("SpeechRec start error:", e);
+    }
+  }, [sendAgentSpeech]);
+
+  // ─── Microphone Stream & Visualizer ──────────────────────────────────────
+  const startRealVoiceStream = useCallback(async () => {
+    if (typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setIsMicListening(false);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      mediaStreamRef.current = stream;
+      setIsMicListening(true);
+      isMicListeningRef.current = true;
+
+      // Audio Visualizer Meter
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const actx = new AudioCtx();
+          audioContextRef.current = actx;
+          const source = actx.createMediaStreamSource(stream);
+          const analyser = actx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+          analyserRef.current = analyser;
+
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          const updateMeter = () => {
+            if (analyserRef.current) {
+              analyserRef.current.getByteFrequencyData(dataArray);
+              let sum = 0;
+              for (let i = 0; i < dataArray.length; i++) {
+                sum += dataArray[i];
+              }
+              const avg = Math.min(100, Math.round((sum / dataArray.length) * 1.6));
+              setMicLevel(avg);
+            }
+            animFrameRef.current = requestAnimationFrame(updateMeter);
+          };
+          updateMeter();
+        }
+      } catch (e) {
+        console.warn("Audio meter init error:", e);
+      }
+
+      // Also start SpeechRecognition so agent's speech is automatically recognized and voiced
+      startAgentSpeechRecognizer();
+    } catch (err: unknown) {
+      console.warn("Microphone not available or permission denied:", err);
+      setIsMicListening(false);
+      isMicListeningRef.current = false;
+    }
+  }, [startAgentSpeechRecognizer]);
+
+  const stopRealVoiceStream = useCallback(() => {
+    isMicListeningRef.current = false;
+    setIsMicListening(false);
+    setMicLevel(0);
+
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+
+    if (speechRecognizerRef.current) {
+      try {
+        speechRecognizerRef.current.stop();
+      } catch {}
+      speechRecognizerRef.current = null;
+    }
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+      mediaRecorderRef.current = null;
+    }
+
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+
+    if (audioContextRef.current) {
+      try {
+        audioContextRef.current.close();
+      } catch {}
+      audioContextRef.current = null;
+    }
+  }, []);
+
+  // ─── Push-to-Talk Standalone Voice Clip Recording ────────────────────────
+  const startRecordingAudioClip = async () => {
+    const currentCallId = activeCallIdRef.current;
+    if (!currentCallId) return;
+
+    try {
+      let stream = mediaStreamRef.current;
+      if (!stream || !stream.active) {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+      }
+
+      let mimeType = "audio/webm";
+      if (typeof MediaRecorder !== "undefined") {
+        if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+          mimeType = "audio/webm;codecs=opus";
+        } else if (MediaRecorder.isTypeSupported("audio/mp4")) {
+          mimeType = "audio/mp4";
+        }
+      }
+
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      mediaRecorderRef.current = recorder;
+      const audioChunks: Blob[] = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          audioChunks.push(e.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const fullBlob = new Blob(audioChunks, { type: recorder.mimeType || "audio/webm" });
+        if (fullBlob.size > 500) {
+          const reader = new FileReader();
+          reader.onloadend = async () => {
+            const base64Audio = reader.result as string;
+            if (base64Audio) {
+              setIsSendingVoice(true);
+              try {
+                await fetch("/api/inbox/live-calls", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    callId: currentCallId,
+                    action: "speak_audio",
+                    audioBase64: base64Audio,
+                  }),
+                });
+              } catch {}
+              setTimeout(() => setIsSendingVoice(false), 1200);
+            }
+          };
+          reader.readAsDataURL(fullBlob);
+        }
+      };
+
+      recorder.start();
+      setIsRecordingAudioClip(true);
+    } catch (e) {
+      console.warn("Failed to record audio clip:", e);
+    }
+  };
+
+  const stopRecordingAudioClip = () => {
+    setIsRecordingAudioClip(false);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+  };
+
+  // ─── Poll Live Messages During Call ──────────────────────────────────────
+  const pollMessages = useCallback(
+    async (callId: string) => {
+      try {
+        const res = await fetch(`/api/inbox/live-calls?callId=${callId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.workspaceId) {
+          workspaceIdRef.current = data.workspaceId;
+        }
+        if (data.messages) {
+          setConversation(data.messages);
+
+          // Play any new customer speech out loud on dashboard
+          for (const m of data.messages) {
+            if (m.speaker === "customer" && !playedCustomerMsgIdsRef.current.has(m.id)) {
+              playedCustomerMsgIdsRef.current.add(m.id);
+              playCustomerSpeechAudio(m.transcriptText);
+              break;
+            }
+          }
+        }
+        if (data.status === "completed" || data.status === "failed") {
+          handleEndActiveCall();
+        }
+      } catch {}
+    },
+    [playCustomerSpeechAudio]
+  );
+
   // Answer call
   const handleAnswerCall = async (callId: string) => {
     setIsAnswering(true);
@@ -103,8 +521,13 @@ export default function LiveCallNotifier() {
       });
       const data = await res.json();
 
+      if (data.workspaceId) {
+        workspaceIdRef.current = data.workspaceId;
+      }
+
       if (data.accepted) {
         setActiveCallId(callId);
+        activeCallIdRef.current = callId;
         setIsTalkingWithCustomer(true);
         setCallDuration(0);
         setRingingCalls((prev) => prev.filter((c) => c.id !== callId));
@@ -112,8 +535,32 @@ export default function LiveCallNotifier() {
         durationTimerRef.current = setInterval(() => {
           setCallDuration((d) => d + 1);
         }, 1000);
+
+        // Pre-populate already existing customer messages so past messages aren't spoken on connect
+        playedCustomerMsgIdsRef.current.clear();
+        try {
+          const initRes = await fetch(`/api/inbox/live-calls?callId=${callId}`);
+          if (initRes.ok) {
+            const initData = await initRes.json();
+            if (initData.workspaceId) {
+              workspaceIdRef.current = initData.workspaceId;
+            }
+            if (initData.messages) {
+              for (const m of initData.messages) {
+                playedCustomerMsgIdsRef.current.add(m.id);
+              }
+            }
+          }
+        } catch {}
+
+        // Start message polling
+        pollMessages(callId);
+        messagesPollRef.current = setInterval(() => pollMessages(callId), 1200);
+
+        // Start microphone capturing and streaming
+        startRealVoiceStream();
       } else {
-        alert(data.message || "অন্য একজন প্রতিনিধি কলটি রিসিভ করেছেন।");
+        alert(data.message || "অন্য একজন প্রতিনিধি ইতিমধ্যে কলটি রিসিভ করেছেন।");
         setRingingCalls((prev) => prev.filter((c) => c.id !== callId));
       }
     } catch {
@@ -139,9 +586,30 @@ export default function LiveCallNotifier() {
 
   // End active call
   const handleEndActiveCall = async () => {
+    const callIdToEnd = activeCallIdRef.current;
+    if (callIdToEnd) {
+      fetch("/api/inbox/live-calls", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId: callIdToEnd, action: "end" }),
+      }).catch(() => {});
+    }
+
     if (durationTimerRef.current) clearInterval(durationTimerRef.current);
+    if (messagesPollRef.current) clearInterval(messagesPollRef.current);
+    if (currentCustomerAudioRef.current) {
+      currentCustomerAudioRef.current.pause();
+      currentCustomerAudioRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    stopRealVoiceStream();
     setIsTalkingWithCustomer(false);
     setActiveCallId(null);
+    activeCallIdRef.current = null;
+    setConversation([]);
+    playedCustomerMsgIdsRef.current.clear();
   };
 
   const formatTimer = (seconds: number) => {
@@ -152,7 +620,7 @@ export default function LiveCallNotifier() {
 
   return (
     <>
-      {/* 1. Ringing Notification Cards (WhatsApp Call Alert) */}
+      {/* 1. Ringing Notification Cards */}
       {ringingCalls.length > 0 && !isTalkingWithCustomer && (
         <div className="fixed top-5 right-5 z-50 flex flex-col gap-3 max-w-sm w-full animate-bounce-short">
           {ringingCalls.map((call) => (
@@ -201,37 +669,205 @@ export default function LiveCallNotifier() {
         </div>
       )}
 
-      {/* 2. In-Call Live Human Bridge Modal */}
+      {/* 2. Interactive Human-Agent Live Call Intercom Modal */}
       {isTalkingWithCustomer && (
-        <div className="fixed bottom-5 right-5 z-50 bg-neutral-900/95 border-2 border-emerald-500 rounded-2xl p-4 shadow-2xl backdrop-blur-md max-w-sm w-full text-white">
-          <div className="flex items-center justify-between mb-3 border-b border-neutral-800 pb-2">
+        <div className="fixed inset-x-3 bottom-3 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:max-w-md w-auto sm:w-full z-50 bg-neutral-900/98 border-2 border-emerald-500 rounded-3xl p-4 shadow-2xl backdrop-blur-md text-white flex flex-col max-h-[88vh]">
+          {/* Header */}
+          <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-              <span className="text-xs font-bold text-emerald-400">লাইভ কাস্টমার কল সক্রিয়</span>
+              <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse"></span>
+              <div>
+                <span className="text-xs font-bold text-emerald-400 block">
+                  লাইভ কল সক্রিয় — আপনি কথা বলছেন
+                </span>
+                <span className="text-[10px] text-neutral-400">ওয়েবসাইট গ্রাহকের সাথে সরাসরি যুক্ত</span>
+              </div>
             </div>
-            <span className="text-xs font-mono text-neutral-300 bg-neutral-800 px-2 py-0.5 rounded-md">
-              {formatTimer(callDuration)}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono font-bold text-emerald-300 bg-neutral-800 border border-neutral-700 px-2.5 py-1 rounded-lg">
+                {formatTimer(callDuration)}
+              </span>
+              <button
+                type="button"
+                onClick={handleEndActiveCall}
+                className="p-1.5 bg-red-600/90 hover:bg-red-600 active:scale-95 text-white text-xs font-bold rounded-lg transition cursor-pointer"
+                title="কল শেষ করুন"
+              >
+                ✕
+              </button>
+            </div>
           </div>
 
-          <div className="text-center py-3">
-            <div className="w-16 h-16 rounded-full bg-emerald-900/50 border border-emerald-500 mx-auto flex items-center justify-center text-2xl mb-2 shadow-inner">
-              👤
-            </div>
-            <p className="text-xs font-semibold text-neutral-100">ওয়েবসাইট ভিজিটর</p>
-            <p className="text-[11px] text-neutral-400 mt-0.5">
-              আপনি সরাসরি ব্রাউজার মাইক ও স্পিকার দিয়ে কথা বলছেন
-            </p>
+          {/* Live Transcript / Messages Display */}
+          <div className="flex-1 overflow-y-auto py-2.5 space-y-2.5 my-2 max-h-56 pr-1 text-xs">
+            {conversation.length === 0 ? (
+              <div className="text-center py-6 text-neutral-400 text-xs">
+                <p>গ্রাহক লাইনে যুক্ত আছেন। আপনি মুখে কথা বলুন।</p>
+                <p className="text-[11px] text-emerald-400 mt-1">
+                  কাস্টমার সরাসরি আপনার কথা শুনবেন এবং কাস্টমার কিছু বললে আপনি শুনতে পাবেন।
+                </p>
+              </div>
+            ) : (
+              conversation.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${
+                    msg.speaker === "human"
+                      ? "items-end"
+                      : msg.speaker === "customer"
+                      ? "items-start"
+                      : "items-center"
+                  }`}
+                >
+                  {msg.speaker === "system" ? (
+                    <span className="text-[10px] bg-neutral-800 text-neutral-400 px-2 py-0.5 rounded-full">
+                      {msg.transcriptText}
+                    </span>
+                  ) : (
+                    <div
+                      className={`max-w-[85%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
+                        msg.speaker === "human"
+                          ? "bg-emerald-600 text-white rounded-br-none shadow-md"
+                          : msg.speaker === "customer"
+                          ? "bg-neutral-800 text-neutral-100 rounded-bl-none border border-neutral-700"
+                          : "bg-neutral-800/60 text-neutral-300 border border-neutral-700/50"
+                      }`}
+                    >
+                      <div className="text-[9px] font-bold opacity-75 mb-0.5">
+                        {msg.speaker === "human"
+                          ? "👨‍💼 আপনি (প্রতিনিধি)"
+                          : msg.speaker === "customer"
+                          ? "👤 গ্রাহক"
+                          : "🤖 এআই সহকারী"}
+                      </div>
+                      {msg.transcriptText.startsWith("AUDIO_BASE64:")
+                        ? "🎙️ (আপনার ভয়েস অডিও কাস্টমারকে শোনানো হয়েছে)"
+                        : msg.transcriptText}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+            <div ref={chatScrollRef} />
           </div>
 
-          <div className="flex items-center justify-center gap-3 pt-2">
-            <button
-              type="button"
-              onClick={handleEndActiveCall}
-              className="px-4 py-2 bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-lg transition flex items-center gap-1.5 cursor-pointer"
+          {/* Quick Voice Replies (1-Tap to Speak) */}
+          <div className="py-1.5 border-t border-neutral-800">
+            <span className="text-[10px] text-neutral-400 block mb-1">দ্রুত উত্তর (কাস্টমার সরাসরি শুনবে):</span>
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              {QUICK_REPLIES.map((replyText, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => sendAgentSpeech(replyText)}
+                  disabled={isSending}
+                  className="shrink-0 px-2.5 py-1 bg-neutral-800 hover:bg-emerald-800/80 active:scale-95 border border-neutral-700 hover:border-emerald-600 rounded-full text-[10.5px] text-neutral-200 hover:text-white transition cursor-pointer"
+                >
+                  {replyText}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Live Audio Visualizer & Mic Controls */}
+          <div className="pt-2 border-t border-neutral-800 space-y-2">
+            <div className="p-2 bg-neutral-800/90 rounded-2xl border border-neutral-700/80 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-3 h-3 rounded-full shrink-0 ${
+                    isMicListening ? "bg-emerald-400 animate-ping" : "bg-neutral-500"
+                  }`}
+                />
+                <div className="truncate">
+                  <span className="text-xs font-bold text-white block truncate">
+                    {isMicListening ? "🎙️ মাইক সক্রিয় (কথা বলুন)" : "🔇 মাইক বন্ধ"}
+                  </span>
+                  <span className="text-[10px] text-emerald-300 block truncate">
+                    {isSendingVoice
+                      ? "🔊 আপনার কণ্ঠ কাস্টমার সরাসরি শুনছেন..."
+                      : "মুখে কথা বললে বা লিখলে কাস্টমার সরাসরি শুনতে পাবে"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Live Audio Waveform Bars */}
+              {isMicListening && (
+                <div className="flex items-end gap-1 shrink-0 h-5 px-1.5 py-0.5 bg-black/40 rounded-lg">
+                  {[0.3, 0.6, 1.0, 0.7, 0.4].map((mult, idx) => (
+                    <div
+                      key={idx}
+                      className="w-1 bg-emerald-400 rounded-full transition-all duration-75"
+                      style={{
+                        height: `${Math.max(3, Math.min(18, (micLevel / 100) * 18 * mult + 3))}px`,
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={isMicListening ? stopRealVoiceStream : startRealVoiceStream}
+                className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                  isMicListening
+                    ? "bg-emerald-700 hover:bg-emerald-600 text-white"
+                    : "bg-neutral-800 text-neutral-300 hover:bg-neutral-700"
+                }`}
+              >
+                {isMicListening ? "🎙️ মাইক বন্ধ করুন" : "🎙️ মাইক অন করুন"}
+              </button>
+
+              <button
+                type="button"
+                onMouseDown={startRecordingAudioClip}
+                onMouseUp={stopRecordingAudioClip}
+                onTouchStart={startRecordingAudioClip}
+                onTouchEnd={stopRecordingAudioClip}
+                className={`px-3 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer select-none ${
+                  isRecordingAudioClip
+                    ? "bg-red-600 text-white animate-pulse"
+                    : "bg-neutral-800 text-neutral-300 hover:bg-neutral-700"
+                }`}
+                title="চেপে ধরে কথা বলুন এবং ছেড়ে দিন"
+              >
+                {isRecordingAudioClip ? "🔴 রেকর্ড হচ্ছে..." : "🎤 ভয়েস পুশ"}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleEndActiveCall}
+                className="py-2 px-3 bg-red-600 hover:bg-red-700 active:scale-95 text-white text-xs font-bold rounded-xl transition flex items-center gap-1 cursor-pointer shrink-0"
+                title="কল শেষ করুন"
+              >
+                📞 কল শেষ
+              </button>
+            </div>
+
+            {/* Quick Text Input */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendAgentSpeech(inputText);
+              }}
+              className="flex items-center gap-2"
             >
-              📞 কল শেষ করুন
-            </button>
+              <input
+                type="text"
+                value={inputText}
+                onChange={(e) => setTextInput(e.target.value)}
+                placeholder="এখানে লিখলে কাস্টমার সরাসরি শুনতে পাবে..."
+                className="flex-1 bg-neutral-800 border border-neutral-700 rounded-xl px-3 py-2 text-xs text-white placeholder-neutral-400 focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                type="submit"
+                disabled={!inputText.trim() || isSending}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                পাঠান
+              </button>
+            </form>
           </div>
         </div>
       )}

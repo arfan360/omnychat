@@ -42,6 +42,167 @@ interface WindowWithSpeech {
   webkitSpeechRecognition?: new () => SpeechRecognitionLike;
 }
 
+/**
+ * Melodious Telecom Hold Chime Synthesizer (বাজনা)
+ * Plays a pleasant, calming waiting chime tune using browser Web Audio API.
+ * Never fails with 404 or network errors.
+ */
+class HoldTunePlayer {
+  private ctx: AudioContext | null = null;
+  private isPlaying = false;
+  private timer: NodeJS.Timeout | null = null;
+
+  start() {
+    if (this.isPlaying) return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      this.ctx = new AudioCtx();
+      this.isPlaying = true;
+      this.playCycle();
+    } catch (e) {
+      console.warn("Could not start hold tune audio context:", e);
+    }
+  }
+
+  private playCycle() {
+    if (!this.isPlaying || !this.ctx) return;
+    if (this.ctx.state === "suspended") {
+      this.ctx.resume();
+    }
+
+    // Peaceful, pleasant telecom hold melody chords (E4, G4, A4, B4, C5)
+    const melody = [
+      { note: 329.63, dur: 0.5, pause: 0.15 }, // E4
+      { note: 392.00, dur: 0.5, pause: 0.15 }, // G4
+      { note: 440.00, dur: 0.7, pause: 0.30 }, // A4
+      { note: 493.88, dur: 0.5, pause: 0.15 }, // B4
+      { note: 440.00, dur: 0.5, pause: 0.15 }, // A4
+      { note: 392.00, dur: 0.8, pause: 0.40 }, // G4
+      { note: 349.23, dur: 0.5, pause: 0.15 }, // F4
+      { note: 392.00, dur: 0.5, pause: 0.15 }, // G4
+      { note: 523.25, dur: 1.1, pause: 0.70 }, // C5
+    ];
+
+    let offset = 0;
+    const now = this.ctx.currentTime;
+    melody.forEach((item) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(item.note, now + offset);
+
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + offset + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + item.dur);
+
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+
+      osc.start(now + offset);
+      osc.stop(now + offset + item.dur);
+
+      offset += item.dur + item.pause;
+    });
+
+    this.timer = setTimeout(() => {
+      if (this.isPlaying) {
+        this.playCycle();
+      }
+    }, offset * 1000);
+  }
+
+  stop() {
+    this.isPlaying = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.ctx) {
+      try {
+        this.ctx.close();
+      } catch {}
+      this.ctx = null;
+    }
+  }
+}
+
+/**
+ * Outgoing Dial/Ringing Tone Synthesizer for Widget Call Connecting ("তু... তু...").
+ * Standard realistic dual-tone phone ring (440Hz + 480Hz, 1.2s pulse, 2s pause).
+ */
+class OutgoingRingtonePlayer {
+  private ctx: AudioContext | null = null;
+  private isPlaying = false;
+  private timer: NodeJS.Timeout | null = null;
+
+  start() {
+    if (this.isPlaying) return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      this.ctx = new AudioCtx();
+      this.isPlaying = true;
+      this.ringCycle();
+    } catch (e) {
+      console.warn("Could not start outgoing ringtone:", e);
+    }
+  }
+
+  private ringCycle() {
+    if (!this.isPlaying || !this.ctx) return;
+    if (this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+
+    const now = this.ctx.currentTime;
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+
+    osc1.type = "sine";
+    osc1.frequency.setValueAtTime(440, now);
+    osc2.type = "sine";
+    osc2.frequency.setValueAtTime(480, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.15, now + 0.05);
+    gain.gain.setValueAtTime(0.15, now + 1.15);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.2);
+
+    osc1.connect(gain);
+    osc2.connect(gain);
+    gain.connect(this.ctx.destination);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 1.2);
+    osc2.stop(now + 1.2);
+
+    this.timer = setTimeout(() => {
+      if (this.isPlaying) {
+        this.ringCycle();
+      }
+    }, 3200);
+  }
+
+  stop() {
+    this.isPlaying = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.ctx) {
+      try {
+        this.ctx.close();
+      } catch {}
+      this.ctx = null;
+    }
+  }
+}
+
 export default function WidgetPage({
   searchParams,
 }: {
@@ -92,6 +253,15 @@ export default function WidgetPage({
   const callStatusPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const holdTuneRef = useRef<HoldTunePlayer | null>(null);
+  const outgoingRingtoneRef = useRef<OutgoingRingtonePlayer | null>(null);
+  const transferLoopTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const handleTransferToHumanRef = useRef<(() => void) | null>(null);
+  const agentStreamPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const playedHumanMsgIdsRef = useRef<Set<string>>(new Set());
+  const listenNextTurnRef = useRef<() => void>(() => {});
+  const runTransferHoldCycleRef = useRef<() => void>(() => {});
+  const handleEndCallRef = useRef<() => void>(() => {});
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -293,19 +463,28 @@ export default function WidgetPage({
       recognizer.onend = () => {
         setIsCustomerSpeaking(false);
         isCustomerSpeakingRef.current = false;
+        if (
+          isCallActiveRef.current &&
+          (callStatusRef.current === "active" || callStatusRef.current === "agent_connected") &&
+          !isAiSpeakingRef.current
+        ) {
+          setTimeout(() => {
+            listenNextTurnRef.current();
+          }, 300);
+        }
       };
 
-      recognizer.onerror = (e) => {
+      recognizer.onerror = () => {
         setIsCustomerSpeaking(false);
         isCustomerSpeakingRef.current = false;
         // If silence or no speech detected, keep listening patiently if call is still active and AI isn't speaking
         if (
           isCallActiveRef.current &&
-          callStatusRef.current === "active" &&
+          (callStatusRef.current === "active" || callStatusRef.current === "agent_connected") &&
           !isAiSpeakingRef.current
         ) {
           setTimeout(() => {
-            listenNextTurn();
+            listenNextTurnRef.current();
           }, 600);
         }
       };
@@ -313,8 +492,8 @@ export default function WidgetPage({
       recognizer.onresult = async (e: SpeechRecognitionEventLike) => {
         const transcript = e.results[0]?.[0]?.transcript?.trim();
         if (!transcript) {
-          if (isCallActiveRef.current && callStatusRef.current === "active") {
-            setTimeout(listenNextTurn, 500);
+          if (isCallActiveRef.current && (callStatusRef.current === "active" || callStatusRef.current === "agent_connected")) {
+            setTimeout(() => listenNextTurnRef.current(), 500);
           }
           return;
         }
@@ -341,21 +520,34 @@ export default function WidgetPage({
           const data = await res.json();
           if (data.reply) {
             setCallTranscript((prev) => [...prev, { speaker: "ai", text: data.reply }]);
+
+            // If backend flagged human transfer requested by caller, speak reply and transfer automatically
+            if (data.isHumanTransfer) {
+              playSpeechAudio(data.reply, () => {
+                handleTransferToHumanRef.current?.();
+              });
+              return;
+            }
+
             // Play AI response and IMMEDIATELY trigger next turn listening when finished
             playSpeechAudio(data.reply, () => {
               setTimeout(() => {
-                if (isCallActiveRef.current && callStatusRef.current === "active") {
-                  listenNextTurn();
+                if (isCallActiveRef.current && (callStatusRef.current === "active" || callStatusRef.current === "agent_connected")) {
+                  listenNextTurnRef.current();
                 }
               }, 400);
             });
           } else {
-            // Re-arm listening if no reply
-            setTimeout(listenNextTurn, 500);
+            // Re-arm listening if no reply (e.g. speaking with human agent)
+            setTimeout(() => {
+              if (isCallActiveRef.current && (callStatusRef.current === "active" || callStatusRef.current === "agent_connected")) {
+                listenNextTurnRef.current();
+              }
+            }, 500);
           }
         } catch (err) {
           console.error("Turn processing error:", err);
-          setTimeout(listenNextTurn, 1000);
+          setTimeout(() => listenNextTurnRef.current(), 1000);
         }
       };
 
@@ -365,7 +557,7 @@ export default function WidgetPage({
       console.warn("Failed to start recognizer:", e);
       setTimeout(() => {
         if (isCallActiveRef.current && callStatusRef.current === "active") {
-          listenNextTurn();
+          listenNextTurnRef.current();
         }
       }, 1000);
     }
@@ -383,6 +575,14 @@ export default function WidgetPage({
     setCallTranscript([]);
     setTransferMessage(null);
 
+    // Play realistic outgoing ringing tone ("তু... তু...")
+    try {
+      outgoingRingtoneRef.current?.stop();
+      const ringtone = new OutgoingRingtonePlayer();
+      outgoingRingtoneRef.current = ringtone;
+      ringtone.start();
+    } catch {}
+
     try {
       const res = await fetch("/api/widget/call", {
         method: "POST",
@@ -392,10 +592,13 @@ export default function WidgetPage({
 
       const data = await res.json();
       if (res.ok && data.callId) {
+        outgoingRingtoneRef.current?.stop();
+        outgoingRingtoneRef.current = null;
+
         setCallId(data.callId);
         callIdRef.current = data.callId;
         setAgentName(data.agentName || "AI Assistant");
-        setBusinessName(data.businessName || "Omnichat Store");
+        setBusinessName(data.businessName || "রহমানিয়া ইনস্টিটিউট");
         setCallStatus("active");
         callStatusRef.current = "active";
 
@@ -405,37 +608,100 @@ export default function WidgetPage({
         }, 1000);
 
         // Speak initial greeting and start multi-turn listening loop
-        const greeting = data.greeting || "আসসালামু আলাইকুম! আমি আপনাকে কীভাবে সাহায্য করতে পারি?";
+        const greeting = data.greeting || "আসসালামু আলাইকুম! রহমানিয়া ইনস্টিটিউটে আপনাকে স্বাগতম। কীভাবে সহযোগিতা করতে পারি?";
         setCallTranscript([{ speaker: "ai", text: greeting }]);
         playSpeechAudio(greeting, () => {
           listenNextTurn();
         });
       } else {
+        outgoingRingtoneRef.current?.stop();
+        outgoingRingtoneRef.current = null;
         alert(data.error || "কল শুরু করা যায়নি। আবার চেষ্টা করুন।");
         setIsCallActive(false);
         isCallActiveRef.current = false;
       }
     } catch {
+      outgoingRingtoneRef.current?.stop();
+      outgoingRingtoneRef.current = null;
       alert("কল কানেক্ট করতে সমস্যা হয়েছে।");
       setIsCallActive(false);
       isCallActiveRef.current = false;
     }
   };
 
-  // ─── Transfer to Human Agent (Repeats reminder every 5-6s until answered) ──
+  // ─── Hold Tune & 10-Second Periodic Reminder Loop ────────────────────────
+  const stopTransferHoldAndMusic = useCallback(() => {
+    if (transferLoopTimeoutRef.current) {
+      clearTimeout(transferLoopTimeoutRef.current);
+      transferLoopTimeoutRef.current = null;
+    }
+    if (transferReminderTimerRef.current) {
+      clearInterval(transferReminderTimerRef.current);
+      transferReminderTimerRef.current = null;
+    }
+    if (holdTuneRef.current) {
+      holdTuneRef.current.stop();
+      holdTuneRef.current = null;
+    }
+  }, []);
+
+  const runTransferHoldCycle = useCallback(() => {
+    if (callStatusRef.current !== "transferring" || !isCallActiveRef.current) {
+      stopTransferHoldAndMusic();
+      return;
+    }
+
+    // 1. Play pleasant hold music / chime melody (বাজনা বাজবে)
+    if (!holdTuneRef.current) {
+      holdTuneRef.current = new HoldTunePlayer();
+    }
+    holdTuneRef.current.start();
+
+    // 2. Play the tune for exactly 10 SECONDS
+    transferLoopTimeoutRef.current = setTimeout(() => {
+      if (callStatusRef.current !== "transferring" || !isCallActiveRef.current) {
+        stopTransferHoldAndMusic();
+        return;
+      }
+
+      // 3. Stop hold tune before speaking voice announcement
+      if (holdTuneRef.current) {
+        holdTuneRef.current.stop();
+        holdTuneRef.current = null;
+      }
+
+      // 4. Speak transfer reminder once
+      const transferNotice = "আপনার কলটি আমাদের একজন প্রতিনিধির কাছে ট্রান্সফার করা হচ্ছে, অনুগ্রহ করে একটু লাইনে থাকুন...";
+      playSpeechAudio(transferNotice, () => {
+        // 5. When speech finishes, repeat cycle (10s tune -> announce -> 10s tune)
+        if (callStatusRef.current === "transferring" && isCallActiveRef.current) {
+          runTransferHoldCycleRef.current();
+        }
+      });
+    }, 10000); // 10 seconds of hold tune
+  }, [playSpeechAudio, stopTransferHoldAndMusic]);
+
+  // ─── Transfer to Human Agent (10s Melody Tune -> Announcement -> Repeat) ──
   const handleTransferToHuman = async () => {
     const activeCallId = callIdRef.current;
     if (!activeCallId || !workspaceId) return;
+
+    // GUARD: If already connected to human agent or already transferring, do not re-transfer!
+    if (callStatusRef.current === "agent_connected" || callStatusRef.current === "transferring") {
+      return;
+    }
 
     setCallStatus("transferring");
     callStatusRef.current = "transferring";
     const transferNotice = "আপনার কলটি আমাদের একজন প্রতিনিধির কাছে ট্রান্সফার করা হচ্ছে, অনুগ্রহ করে একটু লাইনে থাকুন...";
     setTransferMessage(transferNotice);
 
-    // Stop current recognition while transferring
+    // Stop current speech recognition while transferring
     try {
       speechRecognitionRef.current?.stop();
     } catch {}
+
+    stopTransferHoldAndMusic();
 
     try {
       const res = await fetch("/api/widget/call/transfer", {
@@ -446,27 +712,11 @@ export default function WidgetPage({
 
       const data = await res.json();
       if (data.success) {
-        // 1. Play immediate transfer reminder
-        playSpeechAudio(transferNotice);
-
-        // 2. Clear any existing timer and repeat every 5.5s until human answers
-        if (transferReminderTimerRef.current) {
-          clearInterval(transferReminderTimerRef.current);
-        }
-
-        transferReminderTimerRef.current = setInterval(() => {
-          if (
-            callStatusRef.current === "transferring" &&
-            isCallActiveRef.current
-          ) {
-            playSpeechAudio(transferNotice);
-          } else {
-            if (transferReminderTimerRef.current) {
-              clearInterval(transferReminderTimerRef.current);
-              transferReminderTimerRef.current = null;
-            }
-          }
-        }, 5500);
+        // 1. Initial voice notice
+        playSpeechAudio(transferNotice, () => {
+          // 2. Start the 10-second hold melody (বাজনা) loop
+          runTransferHoldCycleRef.current();
+        });
 
         // 3. Poll call status every 1.5s to detect when agent answers on dashboard
         if (callStatusPollRef.current) clearInterval(callStatusPollRef.current);
@@ -479,11 +729,8 @@ export default function WidgetPage({
             if (statusRes.ok) {
               const statusData = await statusRes.json();
               if (statusData.isAnsweredByAgent) {
-                // STOP THE REPEATING REMINDER
-                if (transferReminderTimerRef.current) {
-                  clearInterval(transferReminderTimerRef.current);
-                  transferReminderTimerRef.current = null;
-                }
+                // STOP THE TUNE AND LOOP IMMEDIATELY
+                stopTransferHoldAndMusic();
                 if (callStatusPollRef.current) {
                   clearInterval(callStatusPollRef.current);
                   callStatusPollRef.current = null;
@@ -494,31 +741,154 @@ export default function WidgetPage({
                 const agentNameStr = statusData.transferredTo || "প্রতিনিধি";
                 setTransferMessage(`✅ প্রতিনিধি (${agentNameStr}) যুক্ত হয়েছেন!`);
 
+                // Mark any messages sent before this moment as already seen
+                try {
+                  const initMsgRes = await fetch(
+                    `/api/widget/call/messages?callId=${activeCallId}&workspaceId=${workspaceId}`
+                  );
+                  if (initMsgRes.ok) {
+                    const initData = await initMsgRes.json();
+                    if (initData.messages) {
+                      for (const m of initData.messages) {
+                        playedHumanMsgIdsRef.current.add(m.id);
+                      }
+                    }
+                  }
+                } catch {}
+
                 // Voice announcement that agent is connected
                 playSpeechAudio(`আমাদের প্রতিনিধি ${agentNameStr} কলটি রিসিভ করেছেন। আপনি এখন কথা বলুন।`, () => {
-                  listenNextTurn();
+                  listenNextTurnRef.current();
                 });
+
+                // Start polling for human agent messages and voice
+                if (agentStreamPollRef.current) clearInterval(agentStreamPollRef.current);
+                agentStreamPollRef.current = setInterval(async () => {
+                  if (!isCallActiveRef.current || callStatusRef.current !== "agent_connected") {
+                    return;
+                  }
+
+                  try {
+                    const msgRes = await fetch(
+                      `/api/widget/call/messages?callId=${activeCallId}&workspaceId=${workspaceId}`
+                    );
+                    if (!msgRes.ok) return;
+                    const msgData = await msgRes.json();
+
+                    if (msgData.callStatus === "completed" || msgData.callStatus === "failed") {
+                      handleEndCallRef.current();
+                      return;
+                    }
+
+                    const messages = msgData.messages || [];
+                    for (const m of messages) {
+                      if (m.speaker === "human" && !playedHumanMsgIdsRef.current.has(m.id)) {
+                        playedHumanMsgIdsRef.current.add(m.id);
+
+                        const isDirectAudio = m.transcriptText.startsWith("AUDIO_BASE64:");
+
+                        if (isDirectAudio) {
+                          setCallTranscript((prev) => [
+                            ...prev,
+                            { speaker: "ai", text: "👨‍💼 প্রতিনিধি: (লাইভ ভয়েস...)" },
+                          ]);
+
+                          try {
+                            speechRecognitionRef.current?.stop();
+                          } catch {}
+
+                          const audioUri = m.transcriptText.slice("AUDIO_BASE64:".length);
+                          const audio = new Audio(audioUri);
+                          currentAudioRef.current = audio;
+                          setIsAiSpeaking(true);
+                          isAiSpeakingRef.current = true;
+
+                          audio.onended = () => {
+                            setIsAiSpeaking(false);
+                            isAiSpeakingRef.current = false;
+                            if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                              listenNextTurnRef.current();
+                            }
+                          };
+
+                          audio.onerror = () => {
+                            setIsAiSpeaking(false);
+                            isAiSpeakingRef.current = false;
+                            if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                              listenNextTurnRef.current();
+                            }
+                          };
+
+                          audio.play().catch((err) => {
+                            console.warn("Direct voice audio play error:", err);
+                            setIsAiSpeaking(false);
+                            isAiSpeakingRef.current = false;
+                            if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                              listenNextTurnRef.current();
+                            }
+                          });
+                        } else {
+                          setCallTranscript((prev) => [
+                            ...prev,
+                            { speaker: "ai", text: `👨‍💼 প্রতিনিধি: ${m.transcriptText}` },
+                          ]);
+
+                          // Stop mic temporarily while representative's audio is playing to prevent echo
+                          try {
+                            speechRecognitionRef.current?.stop();
+                          } catch {}
+
+                          // Speak representative's words out loud to the customer
+                          playSpeechAudio(m.transcriptText, () => {
+                            if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                              listenNextTurnRef.current();
+                            }
+                          });
+                        }
+                        break;
+                      }
+                    }
+                  } catch {}
+                }, 1000);
               }
             }
           } catch {}
         }, 1500);
       }
     } catch {
+      stopTransferHoldAndMusic();
       setTransferMessage("ট্রান্সফারে সাময়িক সমস্যা। AI পুনরায় সাহায্য করছে।");
       setCallStatus("active");
       callStatusRef.current = "active";
-      listenNextTurn();
+      listenNextTurnRef.current();
     }
   };
 
+  useEffect(() => {
+    handleTransferToHumanRef.current = handleTransferToHuman;
+    listenNextTurnRef.current = listenNextTurn;
+    runTransferHoldCycleRef.current = runTransferHoldCycle;
+    handleEndCallRef.current = handleEndCall;
+  });
+
   // ─── End Call ────────────────────────────────────────────────────────────
   const handleEndCall = async () => {
+    stopTransferHoldAndMusic();
+    if (outgoingRingtoneRef.current) {
+      outgoingRingtoneRef.current.stop();
+      outgoingRingtoneRef.current = null;
+    }
     if (callDurationRef.current) clearInterval(callDurationRef.current);
     if (callStatusPollRef.current) clearInterval(callStatusPollRef.current);
     if (transferReminderTimerRef.current) {
       clearInterval(transferReminderTimerRef.current);
       transferReminderTimerRef.current = null;
     }
+    if (agentStreamPollRef.current) {
+      clearInterval(agentStreamPollRef.current);
+      agentStreamPollRef.current = null;
+    }
+    playedHumanMsgIdsRef.current.clear();
 
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
@@ -856,7 +1226,11 @@ export default function WidgetPage({
 
             <p className="text-sm font-semibold mt-4 text-emerald-200">
               {callStatus === "agent_connected"
-                ? "সাপোর্ট প্রতিনিধি সংযুক্ত আছেন (কথা বলুন)"
+                ? isAiSpeaking
+                  ? "👨‍💼 প্রতিনিধি কথা বলছেন..."
+                  : isCustomerSpeaking
+                  ? "👂 আপনার কথা শুনছি (কথা বলুন)..."
+                  : "👨‍💼 প্রতিনিধি লাইনে আছেন (কথা বলুন)..."
                 : callStatus === "transferring"
                 ? "ড্যাশবোর্ডে রিং হচ্ছে... প্রতিনিধি যুক্ত হওয়ার অপেক্ষা"
                 : isAiSpeaking
@@ -873,11 +1247,15 @@ export default function WidgetPage({
             )}
 
             {/* Live Transcript Snippet */}
-            <div className="mt-4 max-h-24 overflow-y-auto px-4 py-2 bg-black/20 rounded-xl w-full text-left text-[11px] text-white/80 space-y-1">
+            <div className="mt-4 max-h-28 overflow-y-auto px-4 py-2 bg-black/25 rounded-xl w-full text-left text-[11.5px] text-white/90 space-y-1.5">
               {callTranscript.slice(-3).map((item, idx) => (
                 <p key={idx}>
                   <strong className="text-[#25D366]">
-                    {item.speaker === "customer" ? "আপনি: " : "এআই: "}
+                    {item.speaker === "customer"
+                      ? "আপনি: "
+                      : item.text.startsWith("👨‍💼")
+                      ? ""
+                      : "এআই: "}
                   </strong>
                   {item.text}
                 </p>

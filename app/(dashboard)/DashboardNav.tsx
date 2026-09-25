@@ -64,20 +64,6 @@ export function DesktopSidebar() {
             </Link>
           );
         })}
-
-        <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800">
-          <Link
-            href="/admin"
-            className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
-              pathname?.startsWith("/admin")
-                ? "bg-purple-900 text-white font-bold"
-                : "text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40 font-semibold"
-            }`}
-          >
-            <span>👑</span>
-            <span>সুপার এডমিন</span>
-          </Link>
-        </div>
       </nav>
     </aside>
   );
@@ -182,18 +168,6 @@ export function MobileBottomNav() {
                 </Link>
               );
             })}
-            <Link
-              href="/admin"
-              onClick={() => setMoreOpen(false)}
-              className={`flex flex-col items-center gap-1 px-1 py-2.5 rounded-xl text-center transition ${
-                pathname?.startsWith("/admin")
-                  ? "bg-purple-900 text-white"
-                  : "hover:bg-purple-50 dark:hover:bg-purple-950/40 text-purple-600 dark:text-purple-400 font-semibold"
-              }`}
-            >
-              <span className="text-xl leading-none">👑</span>
-              <span className="text-[10px] leading-none font-medium">সুপার এডমিন</span>
-            </Link>
           </div>
         </div>
       )}

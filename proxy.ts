@@ -1,17 +1,31 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromCookieHeader, SESSION_COOKIE_NAME } from "@/lib/auth/session";
+import { isSuperAdminDomain } from "@/lib/auth/super-admin";
 
 /**
- * Early, coarse redirect for unauthenticated dashboard access. This is
- * NOT the final security boundary — per the spec, every server action /
- * API route must still independently re-check session + workspace
- * membership + permission + resource ownership (see lib/auth/tenant.ts).
- * Middleware here only saves an authenticated-looking redirect round trip.
+ * Early, coarse redirect for unauthenticated dashboard access and domain separation.
  */
 export async function proxy(request: NextRequest) {
+  const host = request.headers.get("host") || "";
+  const isSuperDomain = isSuperAdminDomain(host);
+
+  // 1. If visiting the dedicated Super Admin domain at root, redirect directly to /admin
+  if (isSuperDomain && request.nextUrl.pathname === "/") {
+    const adminUrl = request.nextUrl.clone();
+    adminUrl.pathname = "/admin";
+    return NextResponse.redirect(adminUrl);
+  }
+
+  // 2. If trying to access /admin on regular store domains, redirect to /dashboard
+  if (request.nextUrl.pathname.startsWith("/admin") && !isSuperDomain) {
+    const dashUrl = request.nextUrl.clone();
+    dashUrl.pathname = "/dashboard";
+    return NextResponse.redirect(dashUrl);
+  }
+
   const isDashboardRoute = [
     "/dashboard", "/inbox", "/agents", "/voice", "/phone-numbers", "/channels",
-    "/connected-apps", "/knowledge", "/analytics", "/approvals", "/activity", "/settings",
+    "/connected-apps", "/knowledge", "/analytics", "/approvals", "/activity", "/settings", "/admin",
   ].some((p) => request.nextUrl.pathname.startsWith(p));
 
   if (!isDashboardRoute) return NextResponse.next();

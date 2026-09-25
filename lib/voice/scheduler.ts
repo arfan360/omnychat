@@ -3,7 +3,6 @@ import {
   aiCallSchedules,
   aiCallingDevices,
   aiCallingSettings,
-  aiCalls,
   scheduleStatusEnum,
 } from "@/db/schema.voice";
 import { and, eq, lte, isNull, desc } from "drizzle-orm";

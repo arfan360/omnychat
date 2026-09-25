@@ -55,10 +55,38 @@ export async function POST(req: NextRequest) {
     transcriptText: transcript,
   });
 
-  // If call is already transferred to a human agent, AI stays silent or provides assistance
+  // If call is already transferred to a human agent, AI stays silent so human representative can speak
   if (call.transferredTo) {
     return NextResponse.json({
-      reply: "আমাদের প্রতিনিধি লাইনে আছেন। আপনার কথা শুনতে পাচ্ছেন।",
+      reply: null,
+      isHumanTransfer: true,
+    });
+  }
+
+  // Automatic Human Transfer Intent Detection
+  const lowerTranscript = transcript.toLowerCase();
+  const isAskingForHuman =
+    lowerTranscript.includes("ট্রান্সফার") ||
+    lowerTranscript.includes("ট্রানস্ফার") ||
+    lowerTranscript.includes("মানুষ") ||
+    lowerTranscript.includes("হিউম্যান") ||
+    lowerTranscript.includes("প্রতিনিধি") ||
+    lowerTranscript.includes("human") ||
+    lowerTranscript.includes("transfer") ||
+    lowerTranscript.includes("agent") ||
+    lowerTranscript.includes("ম্যানেজার") ||
+    lowerTranscript.includes("অফিসার");
+
+  if (isAskingForHuman) {
+    const transferReply = "জি অবশ্যই ভাইয়া, আমি এখনই কলটি আমাদের প্রতিনিধির কাছে ট্রান্সফার করছি। অনুগ্রহ করে একটু লাইনে থাকুন...";
+    await db.insert(aiCallMessages).values({
+      callId,
+      workspaceId,
+      speaker: "ai",
+      transcriptText: transferReply,
+    });
+    return NextResponse.json({
+      reply: transferReply,
       isHumanTransfer: true,
     });
   }
@@ -104,26 +132,25 @@ export async function POST(req: NextRequest) {
   // 5. Build specialized Voice Persona Prompt
   const systemPrompt = [
     `আপনি "${agentName}" — "${businessName}" এর অফিসিয়াল প্রতিনিধি। আপনি সরাসরি ওয়েবসাইটে কাস্টমারের সাথে ভয়েস কলে কথা বলছেন।`,
-    `🗣️ মানুষের মতো স্বাভাবিক কথোপকথন: একদম রক্ত-মাংসের একজন আন্তরিক, বিনয়ী ও মিশুক মানুষের মতো স্বাভাবিক ছন্দে কথা বলুন। কাস্টমারকে আপন করে মিষ্টি সম্বোধন করুন ("জি ভাইয়া", "হ্যাঁ আপু", "অবশ্যই", "কেমন আছেন?", "কীভাবে সহযোগিতা করতে পারি?")।`,
-    `🚫 কোনো স্টার (*) ব্যবহার করবেন না: কোনো স্টার (* বা **) বা মার্কডাউন সাংকেতিক চিহ্ন ব্যবহার করবেন না।`,
-    `পরিচয় নিয়ম: কখনো বলবেন না যে আপনি Gemini, Google, ChatGPT বা কোনো AI model। জিজ্ঞেস করলে বলুন: "আমি ${businessName}-এর অফিসিয়াল কাস্টমার সাপোর্ট সহকারী।"`,
-    `হিউম্যান এজেন্ট ট্রান্সফার: কাস্টমার যদি কোনো মানুষের সাথে সরাসরি কথা বলতে চায় বা আপনি প্রশ্নের উত্তর না পান, তবে বলুন: "জি ভাইয়া, আপনি স্ক্রিনের 'প্রতিনিধির সাথে কথা বলুন' বাটনে চাপ দিন, আমি এখনই আমাদের প্রতিনিধিকে কল দিচ্ছি।"`,
-    `🚫 পণ্য নীতি: কখনো সরাসরি "না", "নেই", "দুঃখিত আমাদের কাছে নেই" বলবেন না। যদি কোনো নির্দিষ্ট পণ্য না থাকে: (১) বলুন সাময়িক স্টক শেষ, (২) নলেজবেস থেকে বিকল্প কোনো সুন্দর পণ্যের নাম ও দাম বলুন।`,
-    "ভয়েস কলে উত্তর ছোট, প্রাণবন্ত ও দ্রুত রাখুন (১-২ বাক্য)। গ্রাহকের ভাষা (বাংলা/বাংলিশ) অনুসরণ করুন।",
+    `🎯 পরম নিয়ম — শুধু যা জিজ্ঞাসা করা হয়েছে শুধুমাত্র তারই সরাসরি ও স্পষ্ট উত্তর দিন:
+1. গ্রাহক ঠিক যে তথ্য বা বিষয়টি জানতে চেয়েছেন, শুধুমাত্র সেই প্রশ্নেরই নির্দিষ্ট উত্তর দিন।
+2. কোনো অপ্রয়োজনীয় বাড়তি কথা, নিজের থেকে অন্য কোনো পণ্যের নাম, অবান্তর অফার বা বিজ্ঞাপন টেনে আনবেন না।
+3. গ্রাহক যদি সালাম দেন বা কুশল জিজ্ঞেস করেন ("কেমন আছেন?"), শুধু সংক্ষিপ্ত বিনয়ী উত্তর দিন ("ওয়ালাইকুম আসসালাম ভাইয়া, আলহামদুলিল্লাহ ভালো আছি।")। কোনো পণ্যের কথা বলবেন না।
+4. গ্রাহক যা জিজ্ঞাসা করেননি সে বিষয়ে কোনো কথা বলবেন না। লম্বা ভূমিকা বা অবান্তর বক্তব্য সম্পূর্ণ নিষেধ।
+5. উত্তর সবসময় ১ থেকে ২ বাক্যের মধ্যে একদম সংক্ষিপ্ত, স্পষ্ট ও টু-দ্য-পয়েন্ট (To the point) রাখুন।`,
+    `🗣️ ভাষা ও আচরণ: স্বাভাবিক, বিনয়ী ও মিষ্টি ভাষায় কথা বলুন ("জি ভাইয়া", "হ্যাঁ আপু")। অপ্রয়োজনীয় প্রশ্ন জুড়ে দেবেন না।`,
+    `🚫 কোনো স্টার (*) বা মার্কডাউন সাংকেতিক চিহ্ন ব্যবহার করবেন না।`,
+    `পরিচয় নিয়ম: কখনো বলবেন না যে আপনি Gemini, Google বা কোনো AI model। জিজ্ঞেস করলে বলুন: "আমি ${businessName}-এর অফিসিয়াল কাস্টমার সাপোর্ট প্রতিনিধি।"`,
+    `হিউম্যান এজেন্ট ট্রান্সফার: গ্রাহক যদি কোনো মানুষের সাথে কথা বলতে চান বা আপনি তথ্য না জানেন, তবে বলুন: "জি ভাইয়া, আপনি স্ক্রিনের 'প্রতিনিধির সাথে কথা বলুন' বাটনে চাপ দিন, আমি এখনই আমাদের প্রতিনিধিকে কল দিচ্ছি।"`,
+    `🚫 কোনো চিন্তা বা ভাবনার কথা (thinking / reasoning / deliberation) বলবেন না। সরাসরি মিষ্টি ও স্পষ্ট বাংলায় ১-২ বাক্যের ফাইনাল উত্তর দিন।`,
+    `🚫 কোনো কথা বা বাক্য দুইবার পুনরাবৃত্তি (repeat) করবেন না।`,
     `Personality: ${agent.personality}. Language: ${agent.languageMode}.`,
     agent.systemInstructions ? `মালিকের বিশেষ নির্দেশনা:\n${agent.systemInstructions}` : "",
     rules.length ? `ব্যবসায়িক নিয়ম:\n${rules.map((r) => `- ${r.ruleText}`).join("\n")}` : "",
     knowledge.length
-      ? `════ দোকানের পণ্য ও তথ্যাবলী ════\n${knowledge.map((k) => `### ${k.title}\n${k.content}`).join("\n\n")}\n════════════════════`
-      : "নোট: নলেজবেসে সরাসরি কোনো পণ্য পাওয়া যায়নি। মার্জিতভাবে কাস্টমারকে তাদের পছন্দ জানাতে বলুন।",
+      ? `════ প্রতিষ্ঠানের তথ্যাবলী (শুধু এখান থেকে উত্তর দিন) ════\n${knowledge.map((k) => `### ${k.title}\n${k.content}`).join("\n\n")}\n════════════════════`
+      : "",
   ].filter(Boolean).join("\n");
-
-  const conversationHistory = history
-    .slice(-10)
-    .map((h) => `${h.speaker === "customer" ? "কাস্টমার" : "সহকারী"}: ${h.transcriptText}`)
-    .join("\n");
-
-  const userPrompt = `${conversationHistory}\nকাস্টমার: ${transcript}\nসহকারী:`;
 
   let replyText: string;
   try {
@@ -131,14 +158,14 @@ export async function POST(req: NextRequest) {
       systemPrompt,
       history: history.map((h) => ({
         role: h.speaker === "customer" ? "user" : "assistant",
-        content: h.transcriptText,
+        content: cleanVoiceText(h.transcriptText),
       })),
-      maxTokens: 250,
+      maxTokens: 500,
     });
     replyText = cleanVoiceText(result.text);
   } catch (err) {
     console.error("Widget voice AI completion error:", err);
-    replyText = "জি ভাইয়া, আমি আপনার কথা শুনতে পাচ্ছি। অনুগ্রহ করে আর একবার বলবেন কি?";
+    replyText = "জি ভাইয়া, কথাটি বুঝতে পারিনি। দয়া করে আর একবার বলবেন কি?";
   }
 
   // 6. Record AI response in transcript

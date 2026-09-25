@@ -25,11 +25,13 @@ const UpdateStatusSchema = z.object({
  * Super Admin Management API.
  * Strict oversight across all client stores in the system.
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const host = req.headers.get("host");
   try {
-    await requireSuperAdmin();
-  } catch {
-    return NextResponse.json({ error: "Super Admin authorization required" }, { status: 403 });
+    await requireSuperAdmin(host);
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err.message : "Super Admin authorization required";
+    return NextResponse.json({ error }, { status: 403 });
   }
 
   // Fetch all workspaces with their owners and metrics
@@ -53,10 +55,12 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const host = req.headers.get("host");
   try {
-    await requireSuperAdmin();
-  } catch {
-    return NextResponse.json({ error: "Super Admin authorization required" }, { status: 403 });
+    await requireSuperAdmin(host);
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err.message : "Super Admin authorization required";
+    return NextResponse.json({ error }, { status: 403 });
   }
 
   const body = await req.json().catch(() => ({}));
@@ -119,10 +123,12 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
+  const host = req.headers.get("host");
   try {
-    await requireSuperAdmin();
-  } catch {
-    return NextResponse.json({ error: "Super Admin authorization required" }, { status: 403 });
+    await requireSuperAdmin(host);
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err.message : "Super Admin authorization required";
+    return NextResponse.json({ error }, { status: 403 });
   }
 
   const body = await req.json().catch(() => ({}));
@@ -146,10 +152,12 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  const host = req.headers.get("host");
   try {
-    await requireSuperAdmin();
-  } catch {
-    return NextResponse.json({ error: "Super Admin authorization required" }, { status: 403 });
+    await requireSuperAdmin(host);
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err.message : "Super Admin authorization required";
+    return NextResponse.json({ error }, { status: 403 });
   }
 
   const { searchParams } = new URL(req.url);
