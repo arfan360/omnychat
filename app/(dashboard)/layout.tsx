@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth/session";
 import { DesktopSidebar, MobileHeader, MobileBottomNav } from "./DashboardNav";
+import LiveCallNotifier from "./LiveCallNotifier";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const session = await getSession();
@@ -15,6 +16,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
         <main className="flex-1 pb-20 md:pb-0">{children}</main>
         <MobileBottomNav />
       </div>
+
+      {/* Global incoming call handler for all store dashboards */}
+      <LiveCallNotifier />
     </div>
   );
 }
+

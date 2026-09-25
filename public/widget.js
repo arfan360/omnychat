@@ -24,37 +24,38 @@
   // Create Iframe Window
   const iframe = document.createElement("iframe");
   iframe.src = `${origin}/widget?workspaceId=${encodeURIComponent(workspaceId)}`;
+  iframe.allow = "microphone; speaker; autoplay";
   iframe.style.width = "380px";
-  iframe.style.height = "560px";
+  iframe.style.height = "580px";
   iframe.style.maxHeight = "calc(100vh - 100px)";
-  iframe.style.maxWidth = "calc(100vw - 40px)";
+  iframe.style.maxWidth = "calc(100vw - 30px)";
   iframe.style.border = "none";
-  iframe.style.borderRadius = "16px";
-  iframe.style.boxShadow = "0 20px 25px -5px rgba(0, 0, 0, 0.2), 0 8px 10px -6px rgba(0, 0, 0, 0.2)";
+  iframe.style.borderRadius = "18px";
+  iframe.style.boxShadow = "0 20px 30px -5px rgba(0, 0, 0, 0.25), 0 10px 15px -5px rgba(0, 0, 0, 0.15)";
   iframe.style.display = "none";
   iframe.style.marginBottom = "12px";
 
-  // Create Floating Toggle Button
+  // Create Floating Toggle Button (WhatsApp Emerald Green Theme)
   const button = document.createElement("button");
   button.innerHTML = `
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
     </svg>
   `;
-  button.style.width = "56px";
-  button.style.height = "56px";
-  button.style.borderRadius = "28px";
-  button.style.backgroundColor = "#2563eb";
+  button.style.width = "60px";
+  button.style.height = "60px";
+  button.style.borderRadius = "30px";
+  button.style.backgroundColor = "#25D366";
   button.style.color = "#ffffff";
   button.style.border = "none";
   button.style.cursor = "pointer";
   button.style.display = "flex";
   button.style.alignItems = "center";
   button.style.justifyContent = "center";
-  button.style.boxShadow = "0 10px 15px -3px rgba(37, 99, 235, 0.4)";
+  button.style.boxShadow = "0 10px 20px -3px rgba(37, 211, 102, 0.45)";
   button.style.transition = "transform 0.2s ease, background-color 0.2s ease";
 
-  button.onmouseenter = () => (button.style.transform = "scale(1.05)");
+  button.onmouseenter = () => (button.style.transform = "scale(1.08)");
   button.onmouseleave = () => (button.style.transform = "scale(1)");
 
   let isOpen = false;

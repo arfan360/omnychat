@@ -1,13 +1,44 @@
 "use client";
 
-import { useState, useRef, useEffect, use } from "react";
+import { useState, useRef, useEffect, useCallback, use } from "react";
 
 interface Message {
   id: string;
-  sender: "customer" | "ai";
+  sender: "customer" | "ai" | "human";
   text: string;
   imageUrl?: string;
   timestamp: string;
+}
+
+interface SpeechRecognitionResultItem {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultList {
+  [index: number]: {
+    [index: number]: SpeechRecognitionResultItem;
+  };
+}
+
+interface SpeechRecognitionEventLike {
+  results: SpeechRecognitionResultList;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onstart: (() => void) | null;
+  onend: (() => void) | null;
+  onerror: (() => void) | null;
+  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+interface WindowWithSpeech {
+  SpeechRecognition?: new () => SpeechRecognitionLike;
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
 }
 
 export default function WidgetPage({
@@ -18,11 +49,12 @@ export default function WidgetPage({
   const resolvedParams = use(searchParams);
   const workspaceId = resolvedParams.workspaceId;
 
+  // ─── Chat State ──────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<Message[]>([
     {
       id: "init",
       sender: "ai",
-      text: "আসসালামু আলাইকুম! আমি আপনার কীভাবে সহায়তা করতে পারি?",
+      text: "আসসালামু আলাইকুম! আমাদের শপে স্বাগতম। আপনি কোন পণ্য বা সেবা সম্পর্কে জানতে চাচ্ছেন?",
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     },
   ]);
@@ -30,9 +62,27 @@ export default function WidgetPage({
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [isListening, setIsListening] = useState(false);
+  const [isListeningMic, setIsListeningMic] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // ─── Live Web Call State (WhatsApp Style In-Browser Call) ─────────────────
+  const [isCallActive, setIsCallActive] = useState(false);
+  const [callStatus, setCallStatus] = useState<"connecting" | "active" | "transferring" | "agent_connected" | "ended">("connecting");
+  const [callId, setCallId] = useState<string | null>(null);
+  const [agentName, setAgentName] = useState<string>("AI Assistant");
+  const [businessName, setBusinessName] = useState<string>("Omnichat Store");
+  const [callDuration, setCallDuration] = useState(0);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isAiSpeaking, setIsAiSpeaking] = useState(false);
+  const [isCustomerSpeaking, setIsCustomerSpeaking] = useState(false);
+  const [callTranscript, setCallTranscript] = useState<{ speaker: string; text: string }[]>([]);
+  const [transferMessage, setTransferMessage] = useState<string | null>(null);
+
+  const callDurationRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const callStatusPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const speechRecognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const currentAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -40,8 +90,9 @@ export default function WidgetPage({
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages]);
+  }, [messages, callTranscript]);
 
+  // ─── Text Chat Message Sending ───────────────────────────────────────────
   const handleSend = async (textToSend?: string, imageToSend?: string | null) => {
     const text = textToSend !== undefined ? textToSend : inputText;
     const img = imageToSend !== undefined ? imageToSend : selectedImage;
@@ -79,7 +130,7 @@ export default function WidgetPage({
         if (data.conversationId) setConversationId(data.conversationId);
         const aiMsg: Message = {
           id: String(Date.now() + 1),
-          sender: "ai",
+          sender: data.isHuman ? "human" : "ai",
           text: data.reply,
           imageUrl: data.imageUrl || undefined,
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -89,7 +140,7 @@ export default function WidgetPage({
         const errorMsg: Message = {
           id: String(Date.now() + 1),
           sender: "ai",
-          text: data.error || "দুঃখিত, এই মুহূর্তে উত্তর দিতে সাময়িক সমস্যা হচ্ছে। অনুগ্রহ করে একটু পর আবার চেষ্টা করুন।",
+          text: data.error || "দুঃখিত, উত্তর দিতে সাময়িক সমস্যা হচ্ছে। অনুগ্রহ করে একটু পর চেষ্টা করুন।",
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         };
         setMessages((prev) => [...prev, errorMsg]);
@@ -98,7 +149,7 @@ export default function WidgetPage({
       const netErrorMsg: Message = {
         id: String(Date.now() + 1),
         sender: "ai",
-        text: "ইন্টারনেট সংযোগে সমস্যা হয়েছে। অনুগ্রহ করে সংযোগ চেক করে আবার চেষ্টা করুন।",
+        text: "ইন্টারনেট সংযোগে সমস্যা হয়েছে। আবার চেষ্টা করুন।",
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
       setMessages((prev) => [...prev, netErrorMsg]);
@@ -120,37 +171,253 @@ export default function WidgetPage({
     }
   };
 
-interface SpeechRecognitionResultItem {
-  transcript: string;
-}
+  // ─── Voice Speech Synthesis Playback ─────────────────────────────────────
+  const playSpeechAudio = useCallback(async (text: string, onEnd?: () => void) => {
+    const cleanText = text.replace(/[*#`_]/g, "").trim();
+    if (!cleanText) {
+      onEnd?.();
+      return;
+    }
 
-interface SpeechRecognitionResultList {
-  [index: number]: {
-    [index: number]: SpeechRecognitionResultItem;
+    setIsAiSpeaking(true);
+
+    try {
+      const res = await fetch("/api/voice/synthesize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: cleanText, workspaceId }),
+      });
+
+      const contentType = res.headers.get("content-type");
+      if (res.ok && contentType && (contentType.includes("audio") || contentType.includes("mpeg"))) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        currentAudioRef.current = audio;
+
+        audio.onended = () => {
+          setIsAiSpeaking(false);
+          onEnd?.();
+        };
+        audio.onerror = () => {
+          setIsAiSpeaking(false);
+          onEnd?.();
+        };
+
+        await audio.play();
+        return;
+      }
+    } catch (e) {
+      console.warn("Server TTS fallback to browser TTS:", e);
+    }
+
+    // Fallback to browser Web Speech API
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.lang = "bn-BD";
+      utterance.onend = () => {
+        setIsAiSpeaking(false);
+        onEnd?.();
+      };
+      utterance.onerror = () => {
+        setIsAiSpeaking(false);
+        onEnd?.();
+      };
+      window.speechSynthesis.speak(utterance);
+    } else {
+      setIsAiSpeaking(false);
+      onEnd?.();
+    }
+  }, [workspaceId]);
+
+  // ─── Live Audio Recognition Loop ─────────────────────────────────────────
+  const startListeningLoop = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const win = window as unknown as WindowWithSpeech;
+    const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      console.warn("SpeechRecognition not supported in this browser.");
+      return;
+    }
+
+    try {
+      const recognizer = new SpeechRecognition();
+      recognizer.lang = "bn-BD";
+      recognizer.continuous = false;
+      recognizer.interimResults = false;
+
+      recognizer.onstart = () => {
+        setIsCustomerSpeaking(true);
+      };
+
+      recognizer.onend = () => {
+        setIsCustomerSpeaking(false);
+      };
+
+      recognizer.onerror = () => {
+        setIsCustomerSpeaking(false);
+      };
+
+      recognizer.onresult = async (e: SpeechRecognitionEventLike) => {
+        const transcript = e.results[0]?.[0]?.transcript?.trim();
+        if (!transcript) return;
+
+        setIsCustomerSpeaking(false);
+        setCallTranscript((prev) => [...prev, { speaker: "customer", text: transcript }]);
+
+        // Send turn to backend
+        try {
+          const res = await fetch("/api/widget/call/turn", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              callId,
+              workspaceId,
+              transcript,
+            }),
+          });
+
+          const data = await res.json();
+          if (data.reply) {
+            setCallTranscript((prev) => [...prev, { speaker: "ai", text: data.reply }]);
+            playSpeechAudio(data.reply, () => {
+              // Once AI finishes speaking, resume listening
+              setTimeout(() => {
+                if (isCallActive) {
+                  try { recognizer.start(); } catch {}
+                }
+              }, 400);
+            });
+          }
+        } catch (err) {
+          console.error("Turn processing error:", err);
+        }
+      };
+
+      speechRecognitionRef.current = recognizer;
+      recognizer.start();
+    } catch (e) {
+      console.warn("Failed to start speech recognition:", e);
+    }
+  }, [callId, workspaceId, isCallActive, playSpeechAudio]);
+
+  // ─── Start Call (WhatsApp Style Call Button) ─────────────────────────────
+  const handleStartCall = async () => {
+    if (!workspaceId) return;
+
+    setIsCallActive(true);
+    setCallStatus("connecting");
+    setCallDuration(0);
+    setCallTranscript([]);
+    setTransferMessage(null);
+
+    try {
+      const res = await fetch("/api/widget/call", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspaceId }),
+      });
+
+      const data = await res.json();
+      if (res.ok && data.callId) {
+        setCallId(data.callId);
+        setAgentName(data.agentName || "AI Assistant");
+        setBusinessName(data.businessName || "Omnichat Store");
+        setCallStatus("active");
+
+        // Start Call Timer
+        callDurationRef.current = setInterval(() => {
+          setCallDuration((prev) => prev + 1);
+        }, 1000);
+
+        // Speak initial greeting
+        const greeting = data.greeting || "আসসালামু আলাইকুম! আমি আপনাকে কীভাবে সাহায্য করতে পারি?";
+        setCallTranscript([{ speaker: "ai", text: greeting }]);
+        playSpeechAudio(greeting, () => {
+          startListeningLoop();
+        });
+      } else {
+        alert(data.error || "কল শুরু করা যায়নি। আবার চেষ্টা করুন।");
+        setIsCallActive(false);
+      }
+    } catch {
+      alert("কল কানেক্ট করতে সমস্যা হয়েছে।");
+      setIsCallActive(false);
+    }
   };
-}
 
-interface SpeechRecognitionEventLike {
-  results: SpeechRecognitionResultList;
-}
+  // ─── Transfer to Human Agent ─────────────────────────────────────────────
+  const handleTransferToHuman = async () => {
+    if (!callId || !workspaceId) return;
 
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onstart: (() => void) | null;
-  onend: (() => void) | null;
-  onerror: (() => void) | null;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  start: () => void;
-}
+    setCallStatus("transferring");
+    setTransferMessage("আমাদের প্রতিনিধিকে রিং করা হচ্ছে... দয়া করে লাইনে থাকুন।");
 
-interface WindowWithSpeech {
-  SpeechRecognition?: new () => SpeechRecognitionLike;
-  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-}
+    try {
+      const res = await fetch("/api/widget/call/transfer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId, workspaceId }),
+      });
 
-  const toggleMic = () => {
+      const data = await res.json();
+      if (data.success) {
+        // Voice alert
+        playSpeechAudio("অনুগ্রহ করে লাইনে থাকুন, আমাদের সাপোর্ট টিমকে যুক্ত করা হচ্ছে।");
+
+        // Start polling call status to know when an agent answers
+        callStatusPollRef.current = setInterval(async () => {
+          try {
+            const statusRes = await fetch(`/api/widget/call/status?callId=${callId}&workspaceId=${workspaceId}`);
+            if (statusRes.ok) {
+              const statusData = await statusRes.json();
+              if (statusData.isAnsweredByAgent) {
+                setCallStatus("agent_connected");
+                setTransferMessage(`প্রতিনিধি (${statusData.transferredTo}) কলটি রিসিভ করেছেন!`);
+                if (callStatusPollRef.current) clearInterval(callStatusPollRef.current);
+              }
+            }
+          } catch {}
+        }, 2000);
+      }
+    } catch {
+      setTransferMessage("ট্রান্সফারে সাময়িক সমস্যা। AI পুনরায় সাহায্য করছে।");
+      setCallStatus("active");
+    }
+  };
+
+  // ─── End Call ────────────────────────────────────────────────────────────
+  const handleEndCall = async () => {
+    if (callDurationRef.current) clearInterval(callDurationRef.current);
+    if (callStatusPollRef.current) clearInterval(callStatusPollRef.current);
+    if (currentAudioRef.current) {
+      currentAudioRef.current.pause();
+      currentAudioRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    try {
+      speechRecognitionRef.current?.stop();
+    } catch {}
+
+    if (callId && workspaceId) {
+      fetch("/api/widget/call/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId, workspaceId, durationSeconds: callDuration }),
+      }).catch(() => {});
+    }
+
+    setIsCallActive(false);
+    setCallStatus("ended");
+    setCallId(null);
+  };
+
+  // Toggle voice typing in chat
+  const toggleChatMic = () => {
     if (typeof window === "undefined") return;
     const win = window as unknown as WindowWithSpeech;
     const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition;
@@ -160,8 +427,8 @@ interface WindowWithSpeech {
       return;
     }
 
-    if (isListening) {
-      setIsListening(false);
+    if (isListeningMic) {
+      setIsListeningMic(false);
       return;
     }
 
@@ -171,9 +438,9 @@ interface WindowWithSpeech {
       rec.continuous = false;
       rec.interimResults = false;
 
-      rec.onstart = () => setIsListening(true);
-      rec.onend = () => setIsListening(false);
-      rec.onerror = () => setIsListening(false);
+      rec.onstart = () => setIsListeningMic(true);
+      rec.onend = () => setIsListeningMic(false);
+      rec.onerror = () => setIsListeningMic(false);
       rec.onresult = (e: SpeechRecognitionEventLike) => {
         const transcript = e.results[0]?.[0]?.transcript;
         if (transcript) {
@@ -183,107 +450,169 @@ interface WindowWithSpeech {
 
       rec.start();
     } catch {
-      setIsListening(false);
+      setIsListeningMic(false);
     }
+  };
+
+  const formatTimer = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
   };
 
   if (!workspaceId) {
     return (
-      <div className="flex h-screen items-center justify-center p-4 bg-neutral-50 text-neutral-500 text-xs text-center">
+      <div className="flex h-screen items-center justify-center p-4 bg-neutral-900 text-neutral-400 text-xs text-center font-sans">
         Workspace ID প্রদান করা হয়নি।
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col h-screen bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl overflow-hidden font-sans">
-      {/* Header */}
-      <div className="px-4 py-3 bg-blue-600 text-white flex items-center justify-between shadow-xs">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center text-sm font-bold">
-            🤖
+    <div className="flex flex-col h-screen bg-[#efeae2] dark:bg-[#0b141a] font-sans overflow-hidden select-none relative">
+      
+      {/* ──────────────────────────────────────────────────────────────────────────
+          1. WHATSAPP EMERALD HEADER
+      ────────────────────────────────────────────────────────────────────────── */}
+      <div className="px-4 py-3 bg-[#075E54] dark:bg-[#202c33] text-white flex items-center justify-between shadow-md z-10">
+        <div className="flex items-center gap-3">
+          <div className="relative">
+            <div className="w-10 h-10 rounded-full bg-[#128C7E] flex items-center justify-center text-lg font-bold border border-white/20 shadow-inner">
+              🛍️
+            </div>
+            <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#25D366] border-2 border-[#075E54]"></span>
           </div>
+
           <div>
-            <h3 className="text-xs font-bold leading-tight">AI Assistant</h3>
-            <span className="text-[10px] text-blue-100 flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-              অনলাইন (২৪/৭)
+            <h3 className="text-sm font-bold leading-tight flex items-center gap-1.5">
+              {businessName}
+              <span className="text-[10px] bg-[#25D366]/20 text-[#25D366] px-1.5 py-0.2 rounded-full font-medium">
+                Verified
+              </span>
+            </h3>
+            <span className="text-[11px] text-emerald-100/90 flex items-center gap-1">
+              AI & লাইভ সাপোর্ট অনলাইন
             </span>
           </div>
         </div>
+
+        {/* Header Action: WhatsApp Audio Call Button */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleStartCall}
+            className="p-2.5 rounded-full bg-[#25D366] hover:bg-[#20ba5a] active:scale-95 text-white shadow-md transition flex items-center gap-1.5 cursor-pointer font-bold text-xs"
+            title="লাইভ অডিও কল করুন"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 0 0-1.01.24l-1.57 1.97c-2.83-1.35-5.43-3.9-6.84-6.84l1.97-1.57a.99.99 0 0 0 .24-1.01c-.37-1.11-.56-2.3-.56-3.53 0-.54-.45-.99-.99-.99H4.19c-.54 0-.99.45-.99.99 0 9.38 7.63 17.01 17.01 17.01.54 0 .99-.45.99-.99v-3.53c0-.54-.45-.99-.99-.99z" />
+            </svg>
+            <span className="hidden sm:inline">কল করুন</span>
+          </button>
+        </div>
       </div>
 
-      {/* Messages */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-neutral-50/50 dark:bg-neutral-950/40">
+      {/* ──────────────────────────────────────────────────────────────────────────
+          2. WHATSAPP CHAT MESSAGES
+      ────────────────────────────────────────────────────────────────────────── */}
+      <div
+        className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-[#efeae2] dark:bg-[#0b141a]"
+        style={{
+          backgroundImage: "radial-gradient(#075e54 0.5px, transparent 0.5px)",
+          backgroundSize: "24px 24px",
+        }}
+      >
+        <div className="text-center my-2">
+          <span className="text-[10px] bg-[#d1d7db]/70 dark:bg-[#182229] text-neutral-600 dark:text-neutral-400 px-3 py-1 rounded-lg uppercase tracking-wide font-medium shadow-2xs">
+            আজকের কথোপকথন
+          </span>
+        </div>
+
         {messages.map((msg) => (
           <div
             key={msg.id}
             className={`flex ${msg.sender === "customer" ? "justify-end" : "justify-start"}`}
           >
             <div
-              className={`max-w-[82%] px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed ${
+              className={`max-w-[85%] px-3.5 py-2 rounded-2xl text-[12.5px] leading-relaxed shadow-xs relative ${
                 msg.sender === "customer"
-                  ? "bg-blue-600 text-white rounded-br-xs"
-                  : "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 border border-neutral-200/80 dark:border-neutral-700/80 rounded-bl-xs shadow-2xs"
+                  ? "bg-[#d9fdd3] dark:bg-[#005c4b] text-[#111b21] dark:text-[#e9edef] rounded-tr-none"
+                  : "bg-white dark:bg-[#202c33] text-[#111b21] dark:text-[#e9edef] rounded-tl-none border border-neutral-200/50 dark:border-neutral-700/40"
               }`}
             >
+              {msg.sender !== "customer" && (
+                <span className="text-[10px] font-bold text-[#128c7e] dark:text-[#25d366] block mb-0.5">
+                  {msg.sender === "human" ? "👤 সাপোর্ট প্রতিনিধি" : "🤖 এআই অ্যাসিস্ট্যান্ট"}
+                </span>
+              )}
+
               {msg.imageUrl && (
-                <div className="mb-2 overflow-hidden rounded-xl border border-black/10 dark:border-white/10 max-h-48">
+                <div className="mb-1.5 overflow-hidden rounded-xl border border-black/10 dark:border-white/10 max-h-52">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={msg.imageUrl}
-                    alt="পণ্য/সংযুক্ত ছবি"
-                    className="w-full h-auto object-cover max-h-48 hover:scale-105 transition duration-300"
+                    alt="পণ্যের ছবি"
+                    className="w-full h-auto object-cover max-h-52"
                   />
                 </div>
               )}
+
               <p className="whitespace-pre-wrap">{msg.text}</p>
-              <span
-                className={`text-[9px] block text-right mt-1 ${
-                  msg.sender === "customer" ? "text-blue-200" : "text-neutral-400"
-                }`}
-              >
-                {msg.timestamp}
-              </span>
+
+              <div className="flex items-center justify-end gap-1 mt-1 text-[9px] text-neutral-500 dark:text-neutral-400">
+                <span>{msg.timestamp}</span>
+                {msg.sender === "customer" && (
+                  <span className="text-[#53bdeb] font-bold">✓✓</span>
+                )}
+              </div>
             </div>
           </div>
         ))}
+
         {sending && (
           <div className="flex justify-start">
-            <div className="px-3.5 py-2 rounded-2xl bg-white dark:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700/80 text-xs text-neutral-400 animate-pulse">
-              AI টাইপ করছে...
+            <div className="px-3.5 py-2 rounded-2xl bg-white dark:bg-[#202c33] text-xs text-neutral-400 shadow-xs flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 bg-[#25D366] rounded-full animate-bounce"></span>
+              <span className="w-1.5 h-1.5 bg-[#25D366] rounded-full animate-bounce delay-100"></span>
+              <span className="w-1.5 h-1.5 bg-[#25D366] rounded-full animate-bounce delay-200"></span>
+              <span className="ml-1 text-[11px]">টাইপ করছে...</span>
             </div>
           </div>
         )}
+
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Selected Image Preview Pill */}
+      {/* Selected Image Preview */}
       {selectedImage && (
-        <div className="px-3 py-1.5 bg-neutral-100 dark:bg-neutral-800 border-t border-neutral-200 dark:border-neutral-700 flex items-center justify-between">
+        <div className="px-3 py-2 bg-[#f0f2f5] dark:bg-[#202c33] border-t border-neutral-200 dark:border-neutral-700 flex items-center justify-between">
           <div className="flex items-center gap-2">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={selectedImage} alt="Preview" className="w-8 h-8 rounded-md object-cover border" />
-            <span className="text-[11px] text-neutral-600 dark:text-neutral-300">ছবি সংযুক্ত হয়েছে</span>
+            <img src={selectedImage} alt="Preview" className="w-10 h-10 rounded-lg object-cover border" />
+            <span className="text-xs text-neutral-700 dark:text-neutral-300 font-medium">
+              পণ্যের ছবি যুক্ত হয়েছে
+            </span>
           </div>
           <button
             type="button"
             onClick={() => setSelectedImage(null)}
-            className="text-neutral-400 hover:text-red-500 text-xs p-1"
+            className="text-neutral-400 hover:text-red-500 text-sm p-1 cursor-pointer"
           >
             ✕
           </button>
         </div>
       )}
 
-      {/* Input Box */}
-      <div className="p-2.5 bg-white dark:bg-neutral-900 border-t border-neutral-100 dark:border-neutral-800">
+      {/* ──────────────────────────────────────────────────────────────────────────
+          3. WHATSAPP INPUT BAR
+      ────────────────────────────────────────────────────────────────────────── */}
+      <div className="p-2.5 bg-[#f0f2f5] dark:bg-[#202c33] border-t border-neutral-200 dark:border-neutral-700">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             handleSend();
           }}
-          className="flex items-center gap-1.5"
+          className="flex items-center gap-2"
         >
           <input
             type="file"
@@ -293,45 +622,156 @@ interface WindowWithSpeech {
             className="hidden"
           />
 
+          {/* Camera / Image Attachment */}
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="p-2 rounded-xl text-xs transition cursor-pointer bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200"
+            className="p-2 rounded-full text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition cursor-pointer text-base"
             title="পণ্যের ছবি পাঠান"
           >
             📷
           </button>
 
+          {/* Message Input */}
           <input
             type="text"
-            placeholder="আপনার প্রশ্ন লিখুন..."
+            placeholder="একটি মেসেজ লিখুন..."
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
-            className="flex-1 px-3 py-2 text-xs rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+            className="flex-1 px-4 py-2.5 text-[12.5px] rounded-full border-none bg-white dark:bg-[#2a3942] text-[#111b21] dark:text-[#e9edef] focus:outline-hidden shadow-2xs placeholder:text-neutral-400"
           />
 
+          {/* Voice Typing Mic */}
           <button
             type="button"
-            onClick={toggleMic}
-            className={`p-2 rounded-xl text-xs transition cursor-pointer ${
-              isListening
+            onClick={toggleChatMic}
+            className={`p-2.5 rounded-full transition cursor-pointer text-base ${
+              isListeningMic
                 ? "bg-red-500 text-white animate-pulse"
-                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200"
+                : "text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700"
             }`}
-            title="মুখে বলে প্রশ্ন করুন"
+            title="মুখে বলে লিখুন"
           >
             🎙️
           </button>
 
+          {/* Send Button */}
           <button
             type="submit"
             disabled={(!inputText.trim() && !selectedImage) || sending}
-            className="p-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 transition shadow-xs"
+            className="p-2.5 w-10 h-10 rounded-full bg-[#25D366] hover:bg-[#20ba5a] text-white flex items-center justify-center cursor-pointer disabled:opacity-40 transition shadow-md"
+            title="পাঠান"
           >
-            পাঠান
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+            </svg>
           </button>
         </form>
       </div>
+
+      {/* ──────────────────────────────────────────────────────────────────────────
+          4. WHATSAPP LIVE IN-BROWSER AUDIO CALL OVERLAY
+      ────────────────────────────────────────────────────────────────────────── */}
+      {isCallActive && (
+        <div className="absolute inset-0 bg-[#075E54] dark:bg-[#111b21] text-white z-50 flex flex-col justify-between p-5 animate-fade-in">
+          {/* Call Header */}
+          <div className="text-center pt-4">
+            <span className="text-[11px] font-mono tracking-widest text-[#25D366] bg-black/20 px-3 py-1 rounded-full border border-white/10 uppercase">
+              ইন-ব্রাউজার লাইভ কল
+            </span>
+            <h2 className="text-lg font-bold mt-2">{businessName}</h2>
+            <p className="text-xs text-emerald-100 font-mono mt-0.5">
+              {callStatus === "connecting"
+                ? "কানেক্ট হচ্ছে..."
+                : callStatus === "transferring"
+                ? "প্রতিনিধির জন্য রিং হচ্ছে..."
+                : `কল চলছে • ${formatTimer(callDuration)}`}
+            </p>
+          </div>
+
+          {/* Pulsing Avatar */}
+          <div className="my-auto text-center flex flex-col items-center">
+            <div className="relative">
+              {(isAiSpeaking || isCustomerSpeaking || callStatus === "connecting") && (
+                <div className="absolute inset-0 rounded-full bg-[#25D366]/30 animate-ping"></div>
+              )}
+              <div className="w-24 h-24 rounded-full bg-[#128C7E] border-4 border-white/20 flex items-center justify-center text-4xl shadow-2xl relative z-10">
+                {callStatus === "agent_connected" ? "👤" : "🤖"}
+              </div>
+            </div>
+
+            <p className="text-sm font-semibold mt-4 text-emerald-200">
+              {callStatus === "agent_connected"
+                ? "সাপোর্ট প্রতিনিধি সংযুক্ত আছেন"
+                : isAiSpeaking
+                ? "🤖 এআই কথা বলছে..."
+                : isCustomerSpeaking
+                ? "👂 আপনার কথা শুনছি (কথা বলুন)..."
+                : "কথা বলুন..."}
+            </p>
+
+            {transferMessage && (
+              <div className="mt-3 px-3 py-1.5 bg-black/30 border border-emerald-400/40 rounded-xl text-xs text-emerald-300 animate-pulse max-w-xs">
+                {transferMessage}
+              </div>
+            )}
+
+            {/* Live Transcript Snippet */}
+            <div className="mt-4 max-h-24 overflow-y-auto px-4 py-2 bg-black/20 rounded-xl w-full text-left text-[11px] text-white/80 space-y-1">
+              {callTranscript.slice(-3).map((item, idx) => (
+                <p key={idx}>
+                  <strong className="text-[#25D366]">
+                    {item.speaker === "customer" ? "আপনি: " : "এআই: "}
+                  </strong>
+                  {item.text}
+                </p>
+              ))}
+            </div>
+          </div>
+
+          {/* Call Controls */}
+          <div className="flex flex-col gap-3 pb-2">
+            {callStatus === "active" && (
+              <button
+                type="button"
+                onClick={handleTransferToHuman}
+                className="w-full py-2.5 px-4 bg-emerald-700/80 hover:bg-emerald-600 active:scale-98 rounded-xl text-xs font-bold text-white border border-emerald-400/40 shadow-md flex items-center justify-center gap-2 cursor-pointer transition"
+              >
+                <span>👤</span>
+                <span>মানুষের (প্রতিনিধি) সাথে কথা বলুন</span>
+              </button>
+            )}
+
+            <div className="flex items-center justify-center gap-6">
+              {/* Mute Button */}
+              <button
+                type="button"
+                onClick={() => setIsMuted(!isMuted)}
+                className={`p-3.5 rounded-full transition cursor-pointer ${
+                  isMuted
+                    ? "bg-red-500 text-white"
+                    : "bg-white/10 hover:bg-white/20 text-white"
+                }`}
+                title={isMuted ? "আনমিউট করুন" : "মিউট করুন"}
+              >
+                {isMuted ? "🔇" : "🎙️"}
+              </button>
+
+              {/* End Call Button */}
+              <button
+                type="button"
+                onClick={handleEndCall}
+                className="p-4 rounded-full bg-red-600 hover:bg-red-700 active:scale-90 text-white shadow-2xl transition cursor-pointer"
+                title="কল শেষ করুন"
+              >
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.996.996 0 0 1 0-1.41C3.28 8.77 7.42 7 12 7s8.72 1.77 11.71 4.67c.39.39.39 1.02 0 1.41l-2.48 2.48c-.18.18-.43.29-.71.29s-.52-.11-.7-.28c-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

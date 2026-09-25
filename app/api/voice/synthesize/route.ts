@@ -4,6 +4,7 @@ import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { authenticateCallingDevice } from "@/lib/voice/device-auth";
 import { db } from "@/db";
 import { aiAgents } from "@/db/schema.ai";
+import { workspaces } from "@/db/schema.core";
 import { eq, and } from "drizzle-orm";
 import { synthesizeSpeech } from "@/lib/voice/cloning";
 
@@ -12,6 +13,7 @@ import { synthesizeSpeech } from "@/lib/voice/cloning";
  * Supports:
  * 1. User Dashboard browser requests (via session cookie)
  * 2. Android Gateway Phone calls (via x-device-token header)
+ * 3. Public Web Widget requests (via valid body.workspaceId)
  */
 export async function POST(req: NextRequest) {
   let workspaceId: string | null = null;
@@ -23,7 +25,7 @@ export async function POST(req: NextRequest) {
       const authDevice = await authenticateCallingDevice(req);
       workspaceId = authDevice.workspaceId;
     } catch {
-      // Fallback to checking user session
+      // Fallback
     }
   }
 
@@ -38,11 +40,23 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const body = await req.json().catch(() => ({}));
+
+  // 3. Check public widget workspaceId validation
+  if (!workspaceId && body.workspaceId) {
+    const [ws] = await db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(eq(workspaces.id, body.workspaceId))
+      .limit(1);
+    if (ws) {
+      workspaceId = ws.id;
+    }
+  }
+
   if (!workspaceId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-
-  const body = await req.json().catch(() => ({}));
   const text = (body.text as string)?.trim();
   let voiceId = (body.voiceId as string)?.trim();
 
