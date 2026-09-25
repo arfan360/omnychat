@@ -103,6 +103,7 @@ export default function VoiceWidget() {
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const startTimeRef = useRef<number>(0);
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastAiSpokenRef = useRef<string>("");
 
   useEffect(() => {
     const supported = !!getSpeechRecognitionCtor() && "speechSynthesis" in window;
@@ -129,6 +130,13 @@ export default function VoiceWidget() {
   // ─── Speech Synthesis Helper ────────────────────────────────────────────────
   const speak = useCallback(async (text: string, onDone?: () => void) => {
     const doneCallback = onDone || (() => {});
+    lastAiSpokenRef.current = text;
+
+    // Stop recognition immediately while AI speaks to prevent mic feedback
+    try {
+      recognitionRef.current?.stop?.();
+    } catch {}
+
     try {
       const res = await fetch("/api/voice/synthesize", {
         method: "POST",
@@ -140,8 +148,12 @@ export default function VoiceWidget() {
       if (res.ok && contentType && contentType.includes("audio")) {
         const blob = await res.blob();
         const audio = new Audio(URL.createObjectURL(blob));
-        audio.onended = () => doneCallback();
-        audio.onerror = () => doneCallback();
+        audio.onended = () => {
+          setTimeout(() => doneCallback(), 600);
+        };
+        audio.onerror = () => {
+          setTimeout(() => doneCallback(), 300);
+        };
         await audio.play();
         return;
       }
@@ -153,11 +165,15 @@ export default function VoiceWidget() {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = "bn-BD";
-      utterance.onend = () => doneCallback();
-      utterance.onerror = () => doneCallback();
+      utterance.onend = () => {
+        setTimeout(() => doneCallback(), 600);
+      };
+      utterance.onerror = () => {
+        setTimeout(() => doneCallback(), 300);
+      };
       window.speechSynthesis.speak(utterance);
     } else {
-      doneCallback();
+      setTimeout(() => doneCallback(), 300);
     }
   }, []);
 
@@ -317,7 +333,9 @@ export default function VoiceWidget() {
         setState("ai_speaking");
         speak(reply, () => {
           setState("connected");
-          recognitionRef.current?.start?.();
+          try {
+            recognitionRef.current?.start?.();
+          } catch {}
         });
       } catch {
         setErrorMessage("এআই এর সাথে সংযোগ বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করুন।");
@@ -358,7 +376,21 @@ export default function VoiceWidget() {
       recognition.lang = "bn-BD";
       recognition.onstart = () => setState("user_speaking");
       recognition.onresult = (event: SpeechRecognitionResultLike) => {
-        const said = event.results[0][0].transcript;
+        const said = event.results[0][0].transcript?.trim();
+        if (!said) return;
+
+        // Anti-echo filter: Discard if AI just said this phrase
+        if (lastAiSpokenRef.current) {
+          const normSaid = said.replace(/[\s\p{P}]/gu, "").toLowerCase();
+          const normAi = lastAiSpokenRef.current.replace(/[\s\p{P}]/gu, "").toLowerCase();
+          if (normSaid.length > 2 && (normAi.includes(normSaid) || normSaid.includes(normAi))) {
+            try {
+              recognition.start();
+            } catch {}
+            return;
+          }
+        }
+
         handleTurn(said);
       };
       recognition.onerror = () => {
@@ -368,7 +400,11 @@ export default function VoiceWidget() {
 
       setState("connected");
       setTranscript([{ speaker: "ai", text: data.greeting }]);
-      speak(data.greeting, () => recognition.start());
+      speak(data.greeting, () => {
+        try {
+          recognition.start();
+        } catch {}
+      });
     } catch {
       setErrorMessage("মাইক্রোফোন বা নেটওয়ার্ক সমস্যা।");
       setState("failed");

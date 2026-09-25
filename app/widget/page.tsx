@@ -262,6 +262,7 @@ export default function WidgetPage({
   const listenNextTurnRef = useRef<() => void>(() => {});
   const runTransferHoldCycleRef = useRef<() => void>(() => {});
   const handleEndCallRef = useRef<() => void>(() => {});
+  const lastAiSpokenTextRef = useRef<string>("");
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -371,8 +372,18 @@ export default function WidgetPage({
       return;
     }
 
+    lastAiSpokenTextRef.current = cleanText;
+
+    // 1. Immediately abort speech recognition to prevent phone microphone from hearing the speaker
+    try {
+      speechRecognitionRef.current?.abort?.();
+      speechRecognitionRef.current = null;
+    } catch {}
+
     setIsAiSpeaking(true);
     isAiSpeakingRef.current = true;
+    setIsCustomerSpeaking(false);
+    isCustomerSpeakingRef.current = false;
 
     try {
       const res = await fetch("/api/voice/synthesize", {
@@ -389,14 +400,19 @@ export default function WidgetPage({
         currentAudioRef.current = audio;
 
         audio.onended = () => {
-          setIsAiSpeaking(false);
-          isAiSpeakingRef.current = false;
-          onEnd?.();
+          // Acoustic decay grace period (600ms) to ensure speaker sound in room is completely silent
+          setTimeout(() => {
+            setIsAiSpeaking(false);
+            isAiSpeakingRef.current = false;
+            onEnd?.();
+          }, 600);
         };
         audio.onerror = () => {
-          setIsAiSpeaking(false);
-          isAiSpeakingRef.current = false;
-          onEnd?.();
+          setTimeout(() => {
+            setIsAiSpeaking(false);
+            isAiSpeakingRef.current = false;
+            onEnd?.();
+          }, 300);
         };
 
         await audio.play();
@@ -412,20 +428,26 @@ export default function WidgetPage({
       const utterance = new SpeechSynthesisUtterance(cleanText);
       utterance.lang = "bn-BD";
       utterance.onend = () => {
-        setIsAiSpeaking(false);
-        isAiSpeakingRef.current = false;
-        onEnd?.();
+        setTimeout(() => {
+          setIsAiSpeaking(false);
+          isAiSpeakingRef.current = false;
+          onEnd?.();
+        }, 600);
       };
       utterance.onerror = () => {
-        setIsAiSpeaking(false);
-        isAiSpeakingRef.current = false;
-        onEnd?.();
+        setTimeout(() => {
+          setIsAiSpeaking(false);
+          isAiSpeakingRef.current = false;
+          onEnd?.();
+        }, 300);
       };
       window.speechSynthesis.speak(utterance);
     } else {
-      setIsAiSpeaking(false);
-      isAiSpeakingRef.current = false;
-      onEnd?.();
+      setTimeout(() => {
+        setIsAiSpeaking(false);
+        isAiSpeakingRef.current = false;
+        onEnd?.();
+      }, 300);
     }
   }, [workspaceId]);
 
@@ -434,6 +456,9 @@ export default function WidgetPage({
   const listenNextTurn = useCallback(() => {
     if (!isCallActiveRef.current) return;
     if (callStatusRef.current === "transferring") return;
+    // ANTI-ECHO GUARD: Never listen while AI or representative is actively speaking
+    if (isAiSpeakingRef.current) return;
+    if (currentAudioRef.current && !currentAudioRef.current.paused) return;
     if (typeof window === "undefined") return;
 
     const win = window as unknown as WindowWithSpeech;
@@ -456,6 +481,12 @@ export default function WidgetPage({
       recognizer.interimResults = false;
 
       recognizer.onstart = () => {
+        if (isAiSpeakingRef.current || (currentAudioRef.current && !currentAudioRef.current.paused)) {
+          try {
+            recognizer.abort?.();
+          } catch {}
+          return;
+        }
         setIsCustomerSpeaking(true);
         isCustomerSpeakingRef.current = true;
       };
@@ -490,12 +521,35 @@ export default function WidgetPage({
       };
 
       recognizer.onresult = async (e: SpeechRecognitionEventLike) => {
+        // ANTI-ECHO GUARD LAYER 1: If AI is speaking or audio is still playing, DISCARD immediately!
+        if (isAiSpeakingRef.current || (currentAudioRef.current && !currentAudioRef.current.paused)) {
+          return;
+        }
+
         const transcript = e.results[0]?.[0]?.transcript?.trim();
         if (!transcript) {
-          if (isCallActiveRef.current && (callStatusRef.current === "active" || callStatusRef.current === "agent_connected")) {
+          if (
+            isCallActiveRef.current &&
+            (callStatusRef.current === "active" || callStatusRef.current === "agent_connected") &&
+            !isAiSpeakingRef.current
+          ) {
             setTimeout(() => listenNextTurnRef.current(), 500);
           }
           return;
+        }
+
+        // ANTI-ECHO GUARD LAYER 2: If the recognized transcript matches what AI just said, DISCARD as echo!
+        if (lastAiSpokenTextRef.current) {
+          const normInput = transcript.replace(/[\s\p{P}]/gu, "").toLowerCase();
+          const normAi = lastAiSpokenTextRef.current.replace(/[\s\p{P}]/gu, "").toLowerCase();
+          if (normInput.length > 2 && (normAi.includes(normInput) || normInput.includes(normAi))) {
+            setTimeout(() => {
+              if (isCallActiveRef.current && !isAiSpeakingRef.current) {
+                listenNextTurnRef.current();
+              }
+            }, 400);
+            return;
+          }
         }
 
         setIsCustomerSpeaking(false);
