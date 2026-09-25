@@ -3,7 +3,6 @@ import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { aiCallingSettings } from "@/db/schema.voice";
-import { eq } from "drizzle-orm";
 import { getCallingSettings } from "@/lib/voice/scheduler";
 import { z } from "zod";
 

@@ -16,7 +16,6 @@ export function VoicePersonaModal() {
   const [greeting, setGreeting] = useState("আসসালামু আলাইকুম! আমি আপনার এআই ভয়েস অ্যাসিস্ট্যান্ট। কীভাবে সহায়তা করতে পারি?");
   const [pitch, setPitch] = useState(1.0);
   const [rate, setRate] = useState(1.0);
-  const [gender, setGender] = useState<"male" | "female">("male");
   const [elevenApiKey, setElevenApiKey] = useState("");
   const [statusText, setStatusText] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
@@ -31,15 +30,17 @@ export function VoicePersonaModal() {
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // This effect intentionally synchronizes modal open/close with server settings and recording cleanup.
   useEffect(() => {
     if (isOpen) {
       loadSettings();
     } else {
       stopRecording();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  const loadSettings = async () => {
+  async function loadSettings() {
     setLoading(true);
     setErrorMessage("");
     try {
@@ -58,7 +59,7 @@ export function VoicePersonaModal() {
     } finally {
       setLoading(false);
     }
-  };
+  }
 
   // Start Mic Recording
   const startRecording = async () => {
@@ -90,13 +91,13 @@ export function VoicePersonaModal() {
       timerRef.current = setInterval(() => {
         setRecordingSeconds((prev) => prev + 1);
       }, 1000);
-    } catch (err) {
+    } catch {
       setErrorMessage("মাইক্রোফোনের অনুমতি পাওয়া যায়নি। অনুগ্রহ করে ব্রাউজারে মাইক পারমিশন Allow করুন।");
     }
   };
 
   // Stop Mic Recording
-  const stopRecording = () => {
+  function stopRecording() {
     if (mediaRecorderRef.current && isRecording) {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
@@ -105,7 +106,7 @@ export function VoicePersonaModal() {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-  };
+  }
 
   // Handle File Upload
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -187,7 +188,7 @@ export function VoicePersonaModal() {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(testText);
       utterance.lang = "bn-BD";
-      const effectivePitch = gender === "male" ? Math.min(pitch * 0.85, 0.9) : Math.max(pitch * 1.15, 1.1);
+      const effectivePitch = pitch;
       utterance.pitch = effectivePitch;
       utterance.rate = rate;
       window.speechSynthesis.speak(utterance);

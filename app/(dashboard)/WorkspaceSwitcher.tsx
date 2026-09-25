@@ -24,10 +24,6 @@ export function WorkspaceSwitcher() {
   const [newType, setNewType] = useState<"ecommerce" | "madrasah" | "education" | "general">("ecommerce");
   const [creating, setCreating] = useState(false);
 
-  useEffect(() => {
-    fetchWorkspaces();
-  }, []);
-
   const fetchWorkspaces = async () => {
     try {
       const res = await fetch("/api/workspaces");
@@ -42,6 +38,11 @@ export function WorkspaceSwitcher() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void fetchWorkspaces(), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const handleSwitch = async (workspaceId: string) => {
     if (workspaceId === activeWorkspace?.id) {
@@ -203,7 +204,7 @@ export function WorkspaceSwitcher() {
                 </label>
                 <select
                   value={newType}
-                  onChange={(e) => setNewType(e.target.value as any)}
+                  onChange={(e) => setNewType(e.target.value as typeof newType)}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="ecommerce">🛍️ E-Commerce / Retail Shop</option>

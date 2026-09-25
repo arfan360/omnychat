@@ -26,7 +26,6 @@ interface Props {
 export default function VoiceContactsPanel({ initialContacts = [] }: Props) {
   const [contacts, setContacts] = useState<VoiceContact[]>(initialContacts);
   const [searchQuery, setSearchQuery] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [editingContact, setEditingContact] = useState<VoiceContact | null>(null);
 
@@ -45,10 +44,9 @@ export default function VoiceContactsPanel({ initialContacts = [] }: Props) {
   const [callStatusMessage, setCallStatusMessage] = useState<{ text: string; type: "success" | "error" } | null>(null);
 
   const router = useRouter();
-  const [isPending, startTransition] = useTransition();
+  const [, startTransition] = useTransition();
 
   const fetchContacts = async (query = "") => {
-    setIsLoading(true);
     try {
       const res = await fetch(`/api/voice/contacts${query ? `?q=${encodeURIComponent(query)}` : ""}`);
       if (res.ok) {
@@ -58,12 +56,11 @@ export default function VoiceContactsPanel({ initialContacts = [] }: Props) {
     } catch (err) {
       console.error("Failed to load contacts:", err);
     } finally {
-      setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchContacts(searchQuery);
+    const initialFetch = window.setTimeout(() => void fetchContacts(searchQuery), 0);
 
     const handleUpdated = () => {
       fetchContacts(searchQuery);
@@ -73,6 +70,7 @@ export default function VoiceContactsPanel({ initialContacts = [] }: Props) {
       window.addEventListener("voice-contacts-updated", handleUpdated);
     }
     return () => {
+      window.clearTimeout(initialFetch);
       if (typeof window !== "undefined") {
         window.removeEventListener("voice-contacts-updated", handleUpdated);
       }

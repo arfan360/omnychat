@@ -14,6 +14,8 @@ export function WidgetCopyCard({
 
   // Must run client-side only to avoid SSR/client hydration mismatch
   useEffect(() => {
+    // The browser origin is unavailable during SSR and must be copied into state after mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setOrigin(window.location.origin);
   }, []);
 

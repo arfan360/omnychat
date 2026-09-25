@@ -47,13 +47,14 @@ export default function InboxClient({ conversations: initialConversations }: Pro
 
   // Sync if initialConversations change & auto-select only on desktop screens (>=768px)
   useEffect(() => {
-    setConvList(initialConversations);
-    if (!selectedId && initialConversations.length > 0) {
-      if (typeof window !== "undefined" && window.innerWidth >= 768) {
-        setSelectedId(initialConversations[0].id);
+    const syncTimer = window.setTimeout(() => {
+      setConvList(initialConversations);
+      if (!selectedId && initialConversations.length > 0) {
+        if (window.innerWidth >= 768) setSelectedId(initialConversations[0].id);
       }
-    }
-  }, [initialConversations]);
+    }, 0);
+    return () => window.clearTimeout(syncTimer);
+  }, [initialConversations, selectedId]);
 
   const selectedConv = convList.find((c) => c.id === selectedId) ?? null;
 
@@ -64,12 +65,12 @@ export default function InboxClient({ conversations: initialConversations }: Pro
   // Fetch messages when selectedId changes
   useEffect(() => {
     if (!selectedId) {
-      setMessages([]);
-      return;
+      const clearTimer = window.setTimeout(() => setMessages([]), 0);
+      return () => window.clearTimeout(clearTimer);
     }
 
     let isMounted = true;
-    setLoadingMessages(true);
+    const loadingTimer = window.setTimeout(() => setLoadingMessages(true), 0);
 
     fetch(`/api/inbox/messages?conversationId=${selectedId}`)
       .then((res) => res.json())
@@ -86,6 +87,7 @@ export default function InboxClient({ conversations: initialConversations }: Pro
 
     return () => {
       isMounted = false;
+      window.clearTimeout(loadingTimer);
     };
   }, [selectedId]);
 
@@ -143,7 +145,9 @@ export default function InboxClient({ conversations: initialConversations }: Pro
         body: formData,
       });
       if (res.ok) {
-        selectedConv.mode = nextMode;
+        setConvList((current) => current.map((conversation) =>
+          conversation.id === selectedConv.id ? { ...conversation, mode: nextMode } : conversation
+        ));
         router.refresh();
       }
     } catch {

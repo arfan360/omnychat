@@ -15,7 +15,6 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}));
   const prompt = String(body.prompt ?? "").trim();
-  const channel = String(body.channel ?? "sms");
   const workspaceName = context.activeWorkspace.name;
 
   if (!prompt) {

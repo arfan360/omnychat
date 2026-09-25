@@ -108,6 +108,12 @@ without re-running them.
   check. This is accurately listed as remaining work in §4, not silently
   claimed as finished. **Flag this prominently in any security review.**
 
+  The manual follow-up migration
+  `db/migrations/manual/0002_system_admin_rls.sql` also permits only the
+  server-side `withSystemContext()` transaction used after
+  `requireSuperAdmin()` succeeds, so platform-admin aggregate views continue
+  to work without exposing tenant data to ordinary requests.
+
 - **Encryption**: `lib/security/encryption.ts`, AES-256-GCM, used for AI
   provider keys, channel credentials, connected-app credentials, and now
   Twilio credentials.
@@ -386,9 +392,10 @@ exact "where to get this" instructions per variable):
 
 - `DATABASE_URL` — real Neon Postgres connection string, then
   `npm run db:migrate` (applies the Drizzle schema) **and** manually run
-  `db/migrations/manual/0001_row_level_security.sql` against the same
-  database (drizzle-kit doesn't manage hand-written RLS policies — see
-  db/migrations/manual/'s own header comment)
+  `db/migrations/manual/0001_row_level_security.sql` followed by
+  `db/migrations/manual/0002_system_admin_rls.sql` against the same database
+  (drizzle-kit doesn't manage hand-written RLS policies — see
+  db/migrations/manual/'s own header comments)
 - `SESSION_SECRET`, `ENCRYPTION_MASTER_KEY` — `openssl rand -base64 32` each
 - `FACEBOOK_APP_SECRET`, `FACEBOOK_WEBHOOK_VERIFY_TOKEN` — from a Meta App
   (shared by the Facebook, WhatsApp, AND Instagram webhooks — register

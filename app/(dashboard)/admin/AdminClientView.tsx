@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useTransition } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 
 export interface StoreItem {
@@ -12,6 +12,13 @@ export interface StoreItem {
   businessType: string;
   createdAt: string;
   ownerEmail: string | null;
+  metrics: {
+    members: number;
+    channels: number;
+    conversations: number;
+    messages: number;
+    calls: number;
+  };
 }
 
 interface Props {
@@ -25,7 +32,6 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
   const [search, setSearch] = useState("");
   const [tabFilter, setTabFilter] = useState<"all" | "pending" | "active" | "suspended">("all");
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [isPending, startTransition] = useTransition();
 
   // Create Store Form State
   const [newStoreName, setNewStoreName] = useState("");
@@ -59,7 +65,10 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
   };
 
   useEffect(() => {
-    fetchStores();
+    const timer = window.setTimeout(() => {
+      void fetchStores();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   // Update status (Approve, Suspend, Activate)
@@ -162,6 +171,8 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
   const pendingCount = stores.filter((s) => s.status === "pending").length;
   const activeCount = stores.filter((s) => s.status === "active").length;
   const suspendedCount = stores.filter((s) => s.status === "suspended").length;
+  const totalCalls = stores.reduce((sum, store) => sum + store.metrics.calls, 0);
+  const totalMessages = stores.reduce((sum, store) => sum + store.metrics.messages, 0);
 
   return (
     <div className="space-y-6">
@@ -221,12 +232,22 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
       )}
 
       {/* Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-6 gap-4">
         <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xs">
           <span className="text-xs text-neutral-500 dark:text-neutral-400 block font-medium">মোট দোকান</span>
           <span className="text-2xl font-black text-neutral-900 dark:text-neutral-100 mt-1 block">
             {totalCount}
           </span>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xs">
+          <span className="text-xs text-blue-600 dark:text-blue-400 font-bold">মোট কল</span>
+          <span className="text-2xl font-black text-blue-600 dark:text-blue-400 mt-1 block">{totalCalls}</span>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 shadow-2xs">
+          <span className="text-xs text-violet-600 dark:text-violet-400 font-bold">মোট মেসেজ</span>
+          <span className="text-2xl font-black text-violet-600 dark:text-violet-400 mt-1 block">{totalMessages}</span>
         </div>
 
         <div className={`p-4 rounded-2xl border shadow-2xs ${
@@ -339,6 +360,7 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
                 <th className="py-3 px-4">মালিকের ইমেইল</th>
                 <th className="py-3 px-4">প্ল্যান</th>
                 <th className="py-3 px-4">স্ট্যাটাস</th>
+                <th className="py-3 px-4">ব্যবহার</th>
                 <th className="py-3 px-4">তারিখ</th>
                 <th className="py-3 px-4 text-right">অ্যাকশন</th>
               </tr>
@@ -346,19 +368,19 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
             <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-neutral-400">
+                  <td colSpan={7} className="py-8 text-center text-neutral-400">
                     লোড হচ্ছে...
                   </td>
                 </tr>
               ) : fetchError ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-red-500 font-medium">
+                  <td colSpan={7} className="py-8 text-center text-red-500 font-medium">
                     ⚠️ {fetchError}
                   </td>
                 </tr>
               ) : filteredStores.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-neutral-400">
+                  <td colSpan={7} className="py-8 text-center text-neutral-400">
                     কোনো দোকান পাওয়া যায়নি।
                   </td>
                 </tr>
@@ -401,6 +423,11 @@ export default function AdminClientView({ currentAdminEmail }: Props) {
                           স্থগিত (Suspended)
                         </span>
                       )}
+                    </td>
+                    <td className="py-3.5 px-4 text-[10px] text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
+                      <div>{store.metrics.members} সদস্য · {store.metrics.channels} চ্যানেল</div>
+                      <div>{store.metrics.conversations} chat · {store.metrics.calls} call</div>
+                      <div>{store.metrics.messages} message</div>
                     </td>
                     <td className="py-3.5 px-4 text-neutral-500 text-[11px]">
                       {new Date(store.createdAt).toLocaleDateString()}

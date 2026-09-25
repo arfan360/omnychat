@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid workspace ID" }, { status: 400 });
   }
 
-  const { workspaceId, customerName } = parsed.data;
+  const { workspaceId } = parsed.data;
 
   // 1. Verify workspace exists
   const [workspace] = await db

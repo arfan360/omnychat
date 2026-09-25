@@ -43,3 +43,17 @@ export async function withTenantContext<T>(
  * webhook payload rather than from `requireWorkspaceRole`).
  */
 export const withVerifiedTenantContext = withTenantContext;
+
+/**
+ * Runs trusted platform-admin work in a transaction that is allowed to see
+ * every tenant. Callers must authenticate with requireSuperAdmin() before
+ * entering this context; it is never used for merchant requests.
+ */
+export async function withSystemContext<T>(
+  callback: (tx: NeonHttpDatabase) => Promise<T>
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.is_system_admin', 'true', true)`);
+    return callback(tx as unknown as NeonHttpDatabase);
+  });
+}

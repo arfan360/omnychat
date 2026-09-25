@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { db } from "@/db";
@@ -13,7 +13,7 @@ import { completeForWorkspace } from "@/lib/ai/provider";
  * connected Facebook Page via Meta Graph API, and synthesizes it into a structured
  * Bengali Knowledge Profile using Gemini AI.
  */
-export async function POST(request: NextRequest) {
+export async function POST() {
   const session = await getSession();
   if (!session) {
     return NextResponse.json({ error: "অনুমোদিত নয় (Unauthorized)" }, { status: 401 });

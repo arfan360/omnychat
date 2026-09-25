@@ -39,18 +39,6 @@ async function updateAgent(formData: FormData) {
   revalidatePath("/agents");
 }
 
-async function createFirstAgent() {
-  "use server";
-  const session = await getSession();
-  if (!session) return;
-
-  const context = await getActiveWorkspaceContext(session.userId);
-  if (!context) return;
-
-  await db.insert(aiAgents).values({ workspaceId: context.activeWorkspace.id, name: "Assistant" });
-  revalidatePath("/agents");
-}
-
 import Link from "next/link";
 
 export default async function AgentsPage() {
@@ -162,7 +150,7 @@ export default async function AgentsPage() {
               Business-specific instructions (কাস্টম বিক্রয় ও ব্যবসায়িক নির্দেশনা)
             </label>
             <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 mb-1.5">
-              💡 কোনো পণ্য স্টকে না থাকলে AI সরাসরি 'না' না বলে নলেজবেস থেকে প্রাসঙ্গিক বিকল্প অফার করে কাস্টমারকে কেনাকাটায় উদ্বুদ্ধ করবে।
+              💡 কোনো পণ্য স্টকে না থাকলে AI সরাসরি &apos;না&apos; না বলে নলেজবেস থেকে প্রাসঙ্গিক বিকল্প অফার করে কাস্টমারকে কেনাকাটায় উদ্বুদ্ধ করবে।
             </p>
             <textarea name="systemInstructions" defaultValue={agent.systemInstructions ?? ""} rows={3}
               placeholder="e.g. কোনো পণ্য না থাকলে সরাসরি 'না' বলবেন না, মিষ্টি ভাষায় বিকল্প সাজেস্ট করুন যাতে কাস্টমার খালি হাতে না ফেরে। কোনো কাস্টমারকে বিরক্ত করবেন না এবং আন্দাজে কিছু বানিয়ে বলবেন না।"

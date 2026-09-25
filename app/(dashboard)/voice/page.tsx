@@ -1,7 +1,6 @@
 import { getSession } from "@/lib/auth/session";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { workspaceMembers } from "@/db/schema.core";
 import { aiAgents } from "@/db/schema.ai";
 import { aiCallSchedules, aiCallingDevices, aiCalls, aiPhoneNumbers, aiVoiceContacts } from "@/db/schema.voice";
 import { contacts } from "@/db/schema.channels";

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/session";
-import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { knowledgeItems, knowledgeChunks } from "@/db/schema.ai";
 import { eq, and, desc } from "drizzle-orm";
@@ -33,6 +33,7 @@ export async function GET() {
   if (!context) {
     return NextResponse.json({ error: "No workspace" }, { status: 404 });
   }
+  await requireWorkspaceRole(session.userId, context.activeWorkspace.id);
 
   const items = await db
     .select({
@@ -65,6 +66,7 @@ export async function POST(request: NextRequest) {
   if (!context) {
     return NextResponse.json({ error: "No workspace" }, { status: 404 });
   }
+  await requireWorkspaceRole(session.userId, context.activeWorkspace.id, ["owner", "admin"]);
 
   const body = await request.json().catch(() => ({}));
   const parsed = CreateItemSchema.safeParse(body);
@@ -117,6 +119,7 @@ export async function PUT(request: NextRequest) {
   if (!context) {
     return NextResponse.json({ error: "No workspace" }, { status: 404 });
   }
+  await requireWorkspaceRole(session.userId, context.activeWorkspace.id, ["owner", "admin"]);
 
   const body = await request.json().catch(() => ({}));
   const parsed = UpdateItemSchema.safeParse(body);
@@ -173,6 +176,7 @@ export async function DELETE(request: NextRequest) {
   if (!context) {
     return NextResponse.json({ error: "No workspace" }, { status: 404 });
   }
+  await requireWorkspaceRole(session.userId, context.activeWorkspace.id, ["owner", "admin"]);
 
   const { searchParams } = new URL(request.url);
   const id = searchParams.get("id");

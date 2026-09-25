@@ -4,7 +4,7 @@ interface SignalItem {
   id: string;
   sender: "agent" | "customer";
   type: "offer" | "answer" | "candidate" | "leave";
-  data: any;
+  data: unknown;
   timestamp: number;
 }
 

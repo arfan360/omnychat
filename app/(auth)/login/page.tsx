@@ -52,51 +52,6 @@ export default function LoginPage() {
           {loading ? "Signing in…" : "Sign in"}
         </button>
 
-        <div className="relative my-4">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-neutral-200 dark:border-neutral-800" />
-          </div>
-          <div className="relative flex justify-center text-xs uppercase">
-            <span className="bg-white dark:bg-neutral-900 px-2 text-neutral-400">বা সরাসরি</span>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          disabled={loading}
-          onClick={async () => {
-            setLoading(true);
-            setError(null);
-            try {
-              const res = await fetch("/api/auth/login", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ quickDemo: true }),
-              });
-              if (res.ok) {
-                router.push("/dashboard");
-                router.refresh();
-              } else {
-                const data = await res.json().catch(() => ({}));
-                setError(data.error ?? "Quick demo login failed");
-              }
-            } catch {
-              setError("Network error during quick login");
-            } finally {
-              setLoading(false);
-            }
-          }}
-          className="w-full rounded-lg border border-emerald-500/30 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-400 dark:border-emerald-800 text-sm font-semibold py-2.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition flex items-center justify-center gap-2"
-        >
-          <span>⚡</span>
-          <span>এক ক্লিকে ডেমো লগইন (Quick Demo)</span>
-        </button>
-
-        <div className="text-center">
-          <p className="text-xs text-neutral-400">
-            ডেমো অ্যাকাউন্ট: <code className="text-neutral-600 dark:text-neutral-300 font-mono">test@omnichat.com</code> | পাসওয়ার্ড: <code className="text-neutral-600 dark:text-neutral-300 font-mono">admin123456</code>
-          </p>
-        </div>
       </form>
     </div>
   );

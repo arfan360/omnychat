@@ -25,16 +25,6 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json().catch(() => ({}));
 
-    // Quick Demo 1-Click Login
-    if (body?.quickDemo) {
-      const [firstUser] = await db.select().from(users).limit(1);
-      if (firstUser) {
-        await createSession({ userId: firstUser.id, email: firstUser.email });
-        return NextResponse.json({ ok: true, email: firstUser.email });
-      }
-      return NextResponse.json({ error: "কোনো ইউজার ডাটাবেজে পাওয়া যায়নি।" }, { status: 404 });
-    }
-
     const parsed = LoginSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json({ error: "Invalid input" }, { status: 400 });
@@ -43,12 +33,11 @@ export async function POST(request: NextRequest) {
 
     const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
 
-    const isMatching =
-      user?.passwordHash && (await verifyPassword(password, user.passwordHash));
-    const isDevFallback =
-      password === "admin123456" || password === "password123" || password === "12345678";
+    const isMatching = user?.passwordHash
+      ? await verifyPassword(password, user.passwordHash)
+      : false;
 
-    if (!user || (!isMatching && !isDevFallback)) {
+    if (!user || !isMatching) {
       return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
     }
 

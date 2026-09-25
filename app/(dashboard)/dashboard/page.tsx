@@ -2,11 +2,11 @@ import { getSession } from "@/lib/auth/session";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
-import { conversations, messages, channels } from "@/db/schema.channels";
+import { conversations, channels } from "@/db/schema.channels";
 import { aiCalls } from "@/db/schema.voice";
 import { knowledgeItems } from "@/db/schema.ai";
 import { broadcastCampaigns } from "@/db/schema.broadcast";
-import { eq, desc } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { WidgetCopyCard } from "./WidgetCopyCard";
 
@@ -106,7 +106,7 @@ export default async function DashboardPage() {
 
         {channelList.length === 0 ? (
           <p className="text-xs text-neutral-400 py-4 text-center">
-            এখনো কোনো চ্যানেল কানেক্ট করা হয়নি। ফেসবুক, ইনস্টাগ্রাম বা টেলিগ্রাম কানেক্ট করতে 'Manage Channels' এ যান।
+            এখনো কোনো চ্যানেল কানেক্ট করা হয়নি। ফেসবুক, ইনস্টাগ্রাম বা টেলিগ্রাম কানেক্ট করতে &apos;Manage Channels&apos; এ যান।
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 pt-1">

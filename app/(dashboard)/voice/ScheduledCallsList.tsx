@@ -515,7 +515,7 @@ export default function ScheduledCallsList({ schedules }: Props) {
                     <span>🔄 এই কলটি আবার সক্রিয় করুন (Re-activate as Scheduled)</span>
                   </label>
                   <p className="text-[11px] text-amber-700/80 dark:text-amber-400 mt-1 pl-5">
-                    এটি টিক দিলে কলটির স্ট্যাটাস আবার 'Scheduled' হয়ে যাবে এবং নির্ধারিত সময়ে স্বয়ংক্রিয়ভাবে কল যাবে।
+                    এটি টিক দিলে কলটির স্ট্যাটাস আবার &apos;Scheduled&apos; হয়ে যাবে এবং নির্ধারিত সময়ে স্বয়ংক্রিয়ভাবে কল যাবে।
                   </p>
                 </div>
               )}

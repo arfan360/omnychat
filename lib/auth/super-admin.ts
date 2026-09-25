@@ -7,7 +7,7 @@ import { getSession } from "./session";
  */
 export function isSuperAdminEmail(email?: string | null): boolean {
   if (!email) return false;
-  const configuredRaw = process.env.SUPER_ADMIN_EMAIL || "test@omnichat.com,jahanbushra978@gmail.com";
+  const configuredRaw = process.env.SUPER_ADMIN_EMAIL || "";
   const configuredList = configuredRaw
     .toLowerCase()
     .split(",")

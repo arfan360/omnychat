@@ -93,7 +93,10 @@ export default function VoiceWidget() {
   const [quickSaveError, setQuickSaveError] = useState<string | null>(null);
 
   // ─── Browser Call State (Free Browser MVP) ──────────────────────────────────
-  const [state, setState] = useState<CallState>("idle");
+  const [state, setState] = useState<CallState>(() => {
+    if (typeof window === "undefined") return "idle";
+    return getSpeechRecognitionCtor() && "speechSynthesis" in window ? "idle" : "unsupported";
+  });
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [durationSeconds, setDurationSeconds] = useState(0);
@@ -106,9 +109,6 @@ export default function VoiceWidget() {
   const lastAiSpokenRef = useRef<string>("");
 
   useEffect(() => {
-    const supported = !!getSpeechRecognitionCtor() && "speechSynthesis" in window;
-    setState(supported ? "idle" : "unsupported");
-
     return () => {
       if (durationIntervalRef.current) clearInterval(durationIntervalRef.current);
       recognitionRef.current?.stop?.();
@@ -120,10 +120,13 @@ export default function VoiceWidget() {
   // Sync quick add name when not_found occurs
   useEffect(() => {
     if (dispatcherResult?.status === "not_found") {
-      setQuickAddName(dispatcherResult.targetName || "");
-      setQuickAddPhone("");
-      setQuickAddRelationship("");
-      setQuickSaveError(null);
+      const timer = window.setTimeout(() => {
+        setQuickAddName(dispatcherResult.targetName || "");
+        setQuickAddPhone("");
+        setQuickAddRelationship("");
+        setQuickSaveError(null);
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
   }, [dispatcherResult]);
 

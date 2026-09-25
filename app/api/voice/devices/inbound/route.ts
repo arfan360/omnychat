@@ -7,10 +7,6 @@ import { workspaces } from "@/db/schema.core";
 import { eq, and } from "drizzle-orm";
 import { z } from "zod";
 
-const InboundStartSchema = z.object({
-  callerNumber: z.string().optional(),
-});
-
 const InboundCompleteSchema = z.object({
   callId: z.string().uuid(),
   durationSeconds: z.number().int().min(0).default(0),
@@ -32,10 +28,6 @@ export async function POST(request: NextRequest) {
       { status: 401 }
     );
   }
-
-  const body = await request.json().catch(() => ({}));
-  const parsed = InboundStartSchema.safeParse(body);
-  const callerNumber = parsed.success ? parsed.data.callerNumber || "Unknown Caller" : "Unknown Caller";
 
   // Resolve default agent
   const [defaultAgent] = await db

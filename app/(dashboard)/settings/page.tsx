@@ -40,7 +40,7 @@ async function saveProviderKey(formData: FormData) {
   revalidatePath("/settings");
 }
 
-async function removeProviderKey(formData: FormData) {
+async function removeProviderKey() {
   "use server";
   const session = await getSession();
   if (!session) return;

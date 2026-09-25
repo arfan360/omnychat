@@ -53,14 +53,17 @@ export default function DeviceStatusBar({ devices }: Props) {
   };
 
   useEffect(() => {
-    const origin = window.location.origin;
-    setServerOrigin(origin);
-    if (origin.includes("localhost") || origin.includes("127.0.0.1")) {
-      setLanUrl("http://192.168.1.102:3000");
-      setSelectedUrlType("lan");
-    } else {
-      setSelectedUrlType("origin");
-    }
+    const timer = window.setTimeout(() => {
+      const origin = window.location.origin;
+      setServerOrigin(origin);
+      if (origin.includes("localhost") || origin.includes("127.0.0.1")) {
+        setLanUrl("http://192.168.1.102:3000");
+        setSelectedUrlType("lan");
+      } else {
+        setSelectedUrlType("origin");
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const handleRegisterDevice = async (e: React.FormEvent) => {

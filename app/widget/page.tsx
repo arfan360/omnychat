@@ -232,7 +232,7 @@ export default function WidgetPage({
   const [isCallActive, setIsCallActive] = useState(false);
   const [callStatus, setCallStatus] = useState<"connecting" | "active" | "transferring" | "agent_connected" | "ended">("connecting");
   const [callId, setCallId] = useState<string | null>(null);
-  const [agentName, setAgentName] = useState<string>("AI Assistant");
+  const [, setAgentName] = useState<string>("AI Assistant");
   const [businessName, setBusinessName] = useState<string>("Omnichat Store");
   const [callDuration, setCallDuration] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
@@ -272,6 +272,11 @@ export default function WidgetPage({
   const lastCustomerSignalTimeRef = useRef<number>(0);
   const isWebRtcConnectedRef = useRef<boolean>(false);
   const [isWebRtcConnected, setIsWebRtcConnected] = useState<boolean>(false);
+  // Audio chunk queue — prevents agent relay audio chunks from overlapping
+  const audioQueueRef = useRef<string[]>([]);
+  const isPlayingAudioRef = useRef<boolean>(false);
+  // Customer mic audio chunking ref (for relay to agent when WebRTC not connected)
+  const customerAudioChunkIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -465,6 +470,8 @@ export default function WidgetPage({
   const listenNextTurn = useCallback(() => {
     if (!isCallActiveRef.current) return;
     if (callStatusRef.current === "transferring") return;
+    // When agent is connected and not on WebRTC, audio chunking handles mic — skip SpeechRecognition
+    if (callStatusRef.current === "agent_connected" && !isWebRtcConnectedRef.current) return;
     // ANTI-ECHO GUARD: Never listen while AI or representative is actively speaking
     if (isAiSpeakingRef.current) return;
     if (currentAudioRef.current && !currentAudioRef.current.paused) return;
@@ -775,7 +782,24 @@ export default function WidgetPage({
           { urls: "stun:stun.l.google.com:19302" },
           { urls: "stun:stun1.l.google.com:19302" },
           { urls: "stun:stun2.l.google.com:19302" },
+          // Free public TURN servers — fallback for restrictive NAT/firewalls
+          {
+            urls: "turn:openrelay.metered.ca:80",
+            username: "openrelayproject",
+            credential: "openrelayproject",
+          },
+          {
+            urls: "turn:openrelay.metered.ca:443",
+            username: "openrelayproject",
+            credential: "openrelayproject",
+          },
+          {
+            urls: "turn:openrelay.metered.ca:443?transport=tcp",
+            username: "openrelayproject",
+            credential: "openrelayproject",
+          },
         ],
+        iceTransportPolicy: "all",
       });
       webrtcPcRef.current = pc;
 
@@ -947,14 +971,137 @@ export default function WidgetPage({
                 } catch {}
 
                 // Voice announcement and immediately connect WebRTC live voice
-                playSpeechAudio(`প্রতিনিধি ${agentNameStr} যুক্ত হয়েছেন। আপনি কথা বলুন।`, () => {
+                playSpeechAudio(`প্রতিনিধি ${agentNameStr} যুক্ত হয়েছেন। আপনি কথা বলুন।`, () => {
                   listenNextTurnRef.current();
                 });
 
                 // Connect direct peer-to-peer audio (WhatsApp/IMO style)
                 initWebRTCAsCustomer(activeCallId);
 
+                // ─── Start Customer Mic → DB Audio Relay ─────────────────────
+                // Customer's real voice sent as chunks so agent hears actual voice (not text-to-speech)
+                if (customerAudioChunkIntervalRef.current) {
+                  clearInterval(customerAudioChunkIntervalRef.current);
+                  customerAudioChunkIntervalRef.current = null;
+                }
+
+                let customerMicStream: MediaStream | null = null;
+                let custMimeType = "audio/webm";
+                try {
+                  if (typeof MediaRecorder !== "undefined") {
+                    if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) custMimeType = "audio/webm;codecs=opus";
+                    else if (MediaRecorder.isTypeSupported("audio/mp4")) custMimeType = "audio/mp4";
+                  }
+                  customerMicStream = await navigator.mediaDevices.getUserMedia({
+                    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                  });
+                  customerMediaStreamRef.current = customerMicStream;
+                } catch {
+                  // Mic access denied — relay won't work but WebRTC may still work
+                }
+
+                const sendCustomerChunk = () => {
+                  if (isWebRtcConnectedRef.current) return; // WebRTC handles it — skip relay
+                  if (!isCallActiveRef.current || callStatusRef.current !== "agent_connected") return;
+                  const stream = customerMediaStreamRef.current;
+                  if (!stream || !stream.active) return;
+
+                  try {
+                    const recorder = new MediaRecorder(stream, custMimeType ? { mimeType: custMimeType } : undefined);
+                    const chunks: Blob[] = [];
+                    recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+                    recorder.onstop = async () => {
+                      if (isWebRtcConnectedRef.current) return;
+                      const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+                      if (blob.size < 300) return; // Skip silent chunks
+                      const reader = new FileReader();
+                      reader.onloadend = async () => {
+                        const b64 = reader.result as string;
+                        if (!b64 || !callIdRef.current || !isCallActiveRef.current) return;
+                        try {
+                          await fetch("/api/widget/call/audio", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              callId: callIdRef.current,
+                              workspaceId,
+                              audioBase64: b64,
+                            }),
+                          });
+                        } catch {}
+                      };
+                      reader.readAsDataURL(blob);
+                    };
+                    recorder.start();
+                    setTimeout(() => { if (recorder.state === "recording") { try { recorder.stop(); } catch {} } }, 1200);
+                  } catch {}
+                };
+
+                if (customerMicStream) {
+                  sendCustomerChunk();
+                  customerAudioChunkIntervalRef.current = setInterval(sendCustomerChunk, 1500);
+                }
+                // ─────────────────────────────────────────────────────────────
+
+                // Reset audio queue on new connection
+                audioQueueRef.current = [];
+                isPlayingAudioRef.current = false;
+
+                // Helper: drain audio queue sequentially (no overlapping playback)
+                const drainAudioQueue = () => {
+                  if (isPlayingAudioRef.current) return;
+                  if (audioQueueRef.current.length === 0) return;
+
+                  const audioUri = audioQueueRef.current.shift()!;
+                  isPlayingAudioRef.current = true;
+
+                  try {
+                    speechRecognitionRef.current?.stop();
+                  } catch {}
+
+                  setIsAiSpeaking(true);
+                  isAiSpeakingRef.current = true;
+
+                  const audio = new Audio(audioUri);
+                  currentAudioRef.current = audio;
+
+                  const onDone = () => {
+                    isPlayingAudioRef.current = false;
+                    setIsAiSpeaking(false);
+                    isAiSpeakingRef.current = false;
+                    // Play next chunk if available
+                    if (audioQueueRef.current.length > 0) {
+                      setTimeout(drainAudioQueue, 50);
+                    } else if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                      listenNextTurnRef.current();
+                    }
+                  };
+
+                  audio.onended = onDone;
+                  audio.onerror = () => {
+                    isPlayingAudioRef.current = false;
+                    setIsAiSpeaking(false);
+                    isAiSpeakingRef.current = false;
+                    // Skip bad chunk, play next
+                    if (audioQueueRef.current.length > 0) {
+                      setTimeout(drainAudioQueue, 50);
+                    } else if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                      listenNextTurnRef.current();
+                    }
+                  };
+
+                  audio.play().catch(() => {
+                    isPlayingAudioRef.current = false;
+                    setIsAiSpeaking(false);
+                    isAiSpeakingRef.current = false;
+                    if (audioQueueRef.current.length > 0) {
+                      setTimeout(drainAudioQueue, 50);
+                    }
+                  });
+                };
+
                 // Start polling for human agent messages and voice
+                // Poll at 800ms for near-real-time relay feel
                 if (agentStreamPollRef.current) clearInterval(agentStreamPollRef.current);
                 agentStreamPollRef.current = setInterval(async () => {
                   if (!isCallActiveRef.current || callStatusRef.current !== "agent_connected") {
@@ -981,47 +1128,12 @@ export default function WidgetPage({
                         const isDirectAudio = m.transcriptText.startsWith("AUDIO_BASE64:");
 
                         if (isDirectAudio) {
-                          setCallTranscript((prev) => [
-                            ...prev,
-                            { speaker: "ai", text: "👨‍💼 প্রতিনিধি: (লাইভ ভয়েস...)" },
-                          ]);
-
-                          // Only play fallback audio clip if WebRTC direct audio is NOT connected
+                          // Only relay audio when WebRTC P2P is NOT connected
                           if (!isWebRtcConnectedRef.current) {
-                            try {
-                              speechRecognitionRef.current?.stop();
-                            } catch {}
-
                             const audioUri = m.transcriptText.slice("AUDIO_BASE64:".length);
-                            const audio = new Audio(audioUri);
-                            currentAudioRef.current = audio;
-                            setIsAiSpeaking(true);
-                            isAiSpeakingRef.current = true;
-
-                            audio.onended = () => {
-                              setIsAiSpeaking(false);
-                              isAiSpeakingRef.current = false;
-                              if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                                listenNextTurnRef.current();
-                              }
-                            };
-
-                            audio.onerror = () => {
-                              setIsAiSpeaking(false);
-                              isAiSpeakingRef.current = false;
-                              if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                                listenNextTurnRef.current();
-                              }
-                            };
-
-                            audio.play().catch((err) => {
-                              console.warn("Direct voice audio play error:", err);
-                              setIsAiSpeaking(false);
-                              isAiSpeakingRef.current = false;
-                              if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                                listenNextTurnRef.current();
-                              }
-                            });
+                            // Add to queue for sequential (non-overlapping) playback
+                            audioQueueRef.current.push(audioUri);
+                            drainAudioQueue();
                           }
                         } else {
                           setCallTranscript((prev) => [
@@ -1029,7 +1141,7 @@ export default function WidgetPage({
                             { speaker: "ai", text: `👨‍💼 প্রতিনিধি: ${m.transcriptText}` },
                           ]);
 
-                          // If WebRTC direct voice is NOT active, synthesize text into speech as fallback
+                          // Text-to-speech fallback if no WebRTC and no audio chunk
                           if (!isWebRtcConnectedRef.current) {
                             try {
                               speechRecognitionRef.current?.stop();
@@ -1042,11 +1154,11 @@ export default function WidgetPage({
                             });
                           }
                         }
-                        break;
+                        // Process all new messages in this poll (not just break after first)
                       }
                     }
                   } catch {}
-                }, 1000);
+                }, 800);
               }
             }
           } catch {}
@@ -1068,7 +1180,7 @@ export default function WidgetPage({
   });
 
   // ─── End Call ────────────────────────────────────────────────────────────
-  const handleEndCall = async () => {
+  async function handleEndCall() {
     stopTransferHoldAndMusic();
     if (outgoingRingtoneRef.current) {
       outgoingRingtoneRef.current.stop();
@@ -1086,6 +1198,11 @@ export default function WidgetPage({
     }
     playedHumanMsgIdsRef.current.clear();
 
+    // Stop customer mic audio chunking relay
+    if (customerAudioChunkIntervalRef.current) {
+      clearInterval(customerAudioChunkIntervalRef.current);
+      customerAudioChunkIntervalRef.current = null;
+    }
     // Clean up WebRTC peer connection & media
     if (webrtcSignalPollRef.current) {
       clearInterval(webrtcSignalPollRef.current);
@@ -1147,7 +1264,7 @@ export default function WidgetPage({
     callStatusRef.current = "ended";
     setCallId(null);
     callIdRef.current = null;
-  };
+  }
 
   // Toggle voice typing in chat
   const toggleChatMic = () => {
