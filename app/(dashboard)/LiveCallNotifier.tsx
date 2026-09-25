@@ -110,6 +110,7 @@ export default function LiveCallNotifier() {
   const [micLevel, setMicLevel] = useState(0);
   const [isSendingVoice, setIsSendingVoice] = useState(false);
   const [isRecordingAudioClip, setIsRecordingAudioClip] = useState(false);
+  const [callQuality, setCallQuality] = useState<"connecting" | "live_p2p" | "relay">("connecting");
 
   const durationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const ringAudioIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -121,13 +122,18 @@ export default function LiveCallNotifier() {
   const workspaceIdRef = useRef<string | null>(null);
   const isMicListeningRef = useRef(false);
 
-  // Audio / Mic Refs
+  // Audio / Mic / WebRTC Refs
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
   const speechRecognizerRef = useRef<any>(null);
+  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const signalPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastSignalTimeRef = useRef<number>(0);
+  const isWebRtcConnectedRef = useRef(false);
 
   useEffect(() => {
     activeCallIdRef.current = activeCallId;
@@ -309,11 +315,128 @@ export default function LiveCallNotifier() {
     }
   }, [sendAgentSpeech]);
 
+  // ─── Direct WebRTC Peer-to-Peer Voice Call (Like WhatsApp / IMO) ─────────
+  const initWebRTCAsAgent = useCallback(async (callId: string, localStream: MediaStream) => {
+    try {
+      if (peerConnectionRef.current) {
+        try {
+          peerConnectionRef.current.close();
+        } catch {}
+        peerConnectionRef.current = null;
+      }
+      if (signalPollRef.current) {
+        clearInterval(signalPollRef.current);
+        signalPollRef.current = null;
+      }
+
+      lastSignalTimeRef.current = Date.now() - 5000;
+
+      const pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" },
+          { urls: "stun:stun2.l.google.com:19302" },
+        ],
+      });
+      peerConnectionRef.current = pc;
+
+      // Add local audio tracks from representative's microphone
+      localStream.getAudioTracks().forEach((track) => {
+        pc.addTrack(track, localStream);
+      });
+
+      // When remote customer audio track is received
+      pc.ontrack = (event) => {
+        console.log("WebRTC (Agent): Customer live audio track received!");
+        if (!remoteAudioRef.current) {
+          const audio = new Audio();
+          audio.autoplay = true;
+          remoteAudioRef.current = audio;
+        }
+        remoteAudioRef.current.srcObject = event.streams[0];
+        remoteAudioRef.current.play().catch((err) => console.warn("Agent play remote audio error:", err));
+        isWebRtcConnectedRef.current = true;
+        setCallQuality("live_p2p");
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          fetch("/api/voice/webrtc/signal", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              callId,
+              role: "agent",
+              type: "candidate",
+              data: event.candidate,
+            }),
+          }).catch(() => {});
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        console.log("WebRTC (Agent) state:", pc.connectionState);
+        if (pc.connectionState === "connected") {
+          isWebRtcConnectedRef.current = true;
+          setCallQuality("live_p2p");
+        } else if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+          isWebRtcConnectedRef.current = false;
+        }
+      };
+
+      // Create Offer and send to customer via signaling route
+      const offer = await pc.createOffer({ offerToReceiveAudio: true });
+      await pc.setLocalDescription(offer);
+
+      await fetch("/api/voice/webrtc/signal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          callId,
+          role: "agent",
+          type: "offer",
+          data: offer,
+        }),
+      });
+
+      // Poll for customer's Answer & ICE Candidates
+      signalPollRef.current = setInterval(async () => {
+        if (!activeCallIdRef.current || pc.connectionState === "closed") {
+          if (signalPollRef.current) clearInterval(signalPollRef.current);
+          return;
+        }
+
+        try {
+          const res = await fetch(
+            `/api/voice/webrtc/signal?callId=${callId}&role=agent&since=${lastSignalTimeRef.current}`
+          );
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data.serverTime) lastSignalTimeRef.current = data.serverTime;
+
+          for (const sig of data.signals || []) {
+            if (sig.type === "answer" && pc.signalingState === "have-local-offer") {
+              await pc.setRemoteDescription(new RTCSessionDescription(sig.data));
+            } else if (sig.type === "candidate") {
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(sig.data));
+              } catch {}
+            } else if (sig.type === "leave") {
+              handleEndActiveCall();
+            }
+          }
+        } catch {}
+      }, 350);
+    } catch (err) {
+      console.warn("WebRTC agent init error:", err);
+    }
+  }, []);
+
   // ─── Microphone Stream & Visualizer ──────────────────────────────────────
-  const startRealVoiceStream = useCallback(async () => {
+  const startRealVoiceStream = useCallback(async (): Promise<MediaStream | null> => {
     if (typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       setIsMicListening(false);
-      return;
+      return null;
     }
 
     try {
@@ -361,12 +484,14 @@ export default function LiveCallNotifier() {
         console.warn("Audio meter init error:", e);
       }
 
-      // Also start SpeechRecognition so agent's speech is automatically recognized and voiced
+      // Also start SpeechRecognition as secondary transcription helper
       startAgentSpeechRecognizer();
+      return stream;
     } catch (err: unknown) {
       console.warn("Microphone not available or permission denied:", err);
       setIsMicListening(false);
       isMicListeningRef.current = false;
+      return null;
     }
   }, [startAgentSpeechRecognizer]);
 
@@ -374,6 +499,27 @@ export default function LiveCallNotifier() {
     isMicListeningRef.current = false;
     setIsMicListening(false);
     setMicLevel(0);
+
+    if (signalPollRef.current) {
+      clearInterval(signalPollRef.current);
+      signalPollRef.current = null;
+    }
+
+    if (peerConnectionRef.current) {
+      try {
+        peerConnectionRef.current.close();
+      } catch {}
+      peerConnectionRef.current = null;
+    }
+
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.pause();
+      remoteAudioRef.current.srcObject = null;
+      remoteAudioRef.current = null;
+    }
+
+    isWebRtcConnectedRef.current = false;
+    setCallQuality("connecting");
 
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
@@ -497,7 +643,10 @@ export default function LiveCallNotifier() {
           for (const m of data.messages) {
             if (m.speaker === "customer" && !playedCustomerMsgIdsRef.current.has(m.id)) {
               playedCustomerMsgIdsRef.current.add(m.id);
-              playCustomerSpeechAudio(m.transcriptText);
+              // Only synthesize customer speech if WebRTC direct audio is NOT active
+              if (!isWebRtcConnectedRef.current) {
+                playCustomerSpeechAudio(m.transcriptText);
+              }
               break;
             }
           }
@@ -557,8 +706,11 @@ export default function LiveCallNotifier() {
         pollMessages(callId);
         messagesPollRef.current = setInterval(() => pollMessages(callId), 1200);
 
-        // Start microphone capturing and streaming
-        startRealVoiceStream();
+        // Start microphone capturing and WebRTC peer connection (WhatsApp/IMO style)
+        const stream = await startRealVoiceStream();
+        if (stream) {
+          initWebRTCAsAgent(callId, stream);
+        }
       } else {
         alert(data.message || "অন্য একজন প্রতিনিধি ইতিমধ্যে কলটি রিসিভ করেছেন।");
         setRingingCalls((prev) => prev.filter((c) => c.id !== callId));
@@ -592,6 +744,12 @@ export default function LiveCallNotifier() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ callId: callIdToEnd, action: "end" }),
+      }).catch(() => {});
+
+      fetch("/api/voice/webrtc/signal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callId: callIdToEnd, role: "agent", type: "leave" }),
       }).catch(() => {});
     }
 
@@ -675,12 +833,14 @@ export default function LiveCallNotifier() {
           {/* Header */}
           <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
             <div className="flex items-center gap-2">
-              <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span className={`w-3 h-3 rounded-full ${callQuality === "live_p2p" ? "bg-emerald-400 animate-ping" : "bg-emerald-400 animate-pulse"}`}></span>
               <div>
                 <span className="text-xs font-bold text-emerald-400 block">
-                  লাইভ কল সক্রিয় — আপনি কথা বলছেন
+                  {callQuality === "live_p2p" ? "🟢 সরাসরি লাইভ ভয়েস (WhatsApp/IMO মোড)" : "লাইভ কল সক্রিয় — আপনি কথা বলছেন"}
                 </span>
-                <span className="text-[10px] text-neutral-400">ওয়েবসাইট গ্রাহকের সাথে সরাসরি যুক্ত</span>
+                <span className="text-[10px] text-neutral-400">
+                  {callQuality === "live_p2p" ? "গ্রাহক সরাসরি আপনার আসল কণ্ঠ শুনছেন" : "ওয়েবসাইট গ্রাহকের সাথে সরাসরি যুক্ত"}
+                </span>
               </div>
             </div>
             <div className="flex items-center gap-2">

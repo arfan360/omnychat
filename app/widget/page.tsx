@@ -264,6 +264,15 @@ export default function WidgetPage({
   const handleEndCallRef = useRef<() => void>(() => {});
   const lastAiSpokenTextRef = useRef<string>("");
 
+  // WebRTC Customer P2P Call Refs
+  const webrtcPcRef = useRef<RTCPeerConnection | null>(null);
+  const remoteAgentAudioRef = useRef<HTMLAudioElement | null>(null);
+  const customerMediaStreamRef = useRef<MediaStream | null>(null);
+  const webrtcSignalPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastCustomerSignalTimeRef = useRef<number>(0);
+  const isWebRtcConnectedRef = useRef<boolean>(false);
+  const [isWebRtcConnected, setIsWebRtcConnected] = useState<boolean>(false);
+
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   };
@@ -400,19 +409,19 @@ export default function WidgetPage({
         currentAudioRef.current = audio;
 
         audio.onended = () => {
-          // Acoustic decay grace period (600ms) to ensure speaker sound in room is completely silent
+          // Ultra-fast acoustic grace period (150ms) for instant mic activation
           setTimeout(() => {
             setIsAiSpeaking(false);
             isAiSpeakingRef.current = false;
             onEnd?.();
-          }, 600);
+          }, 150);
         };
         audio.onerror = () => {
           setTimeout(() => {
             setIsAiSpeaking(false);
             isAiSpeakingRef.current = false;
             onEnd?.();
-          }, 300);
+          }, 100);
         };
 
         await audio.play();
@@ -432,14 +441,14 @@ export default function WidgetPage({
           setIsAiSpeaking(false);
           isAiSpeakingRef.current = false;
           onEnd?.();
-        }, 600);
+        }, 150);
       };
       utterance.onerror = () => {
         setTimeout(() => {
           setIsAiSpeaking(false);
           isAiSpeakingRef.current = false;
           onEnd?.();
-        }, 300);
+        }, 100);
       };
       window.speechSynthesis.speak(utterance);
     } else {
@@ -447,7 +456,7 @@ export default function WidgetPage({
         setIsAiSpeaking(false);
         isAiSpeakingRef.current = false;
         onEnd?.();
-      }, 300);
+      }, 150);
     }
   }, [workspaceId]);
 
@@ -501,7 +510,7 @@ export default function WidgetPage({
         ) {
           setTimeout(() => {
             listenNextTurnRef.current();
-          }, 300);
+          }, 150);
         }
       };
 
@@ -516,7 +525,7 @@ export default function WidgetPage({
         ) {
           setTimeout(() => {
             listenNextTurnRef.current();
-          }, 600);
+          }, 150);
         }
       };
 
@@ -735,6 +744,133 @@ export default function WidgetPage({
     }, 10000); // 10 seconds of hold tune
   }, [playSpeechAudio, stopTransferHoldAndMusic]);
 
+  // ─── Direct WebRTC Peer-to-Peer Voice Call (Customer Side - Like WhatsApp / IMO) ───
+  const initWebRTCAsCustomer = useCallback(async (callId: string) => {
+    try {
+      if (webrtcPcRef.current) {
+        try {
+          webrtcPcRef.current.close();
+        } catch {}
+        webrtcPcRef.current = null;
+      }
+      if (webrtcSignalPollRef.current) {
+        clearInterval(webrtcSignalPollRef.current);
+        webrtcSignalPollRef.current = null;
+      }
+
+      lastCustomerSignalTimeRef.current = Date.now() - 5000;
+
+      // Access customer microphone
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      customerMediaStreamRef.current = stream;
+
+      const pc = new RTCPeerConnection({
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" },
+          { urls: "stun:stun2.l.google.com:19302" },
+        ],
+      });
+      webrtcPcRef.current = pc;
+
+      // Add local customer audio tracks
+      stream.getAudioTracks().forEach((track) => {
+        pc.addTrack(track, stream);
+      });
+
+      // Handle receiving representative's live audio track
+      pc.ontrack = (event) => {
+        console.log("WebRTC (Customer): Agent live voice track received!");
+        let audio = remoteAgentAudioRef.current;
+        if (!audio) {
+          audio = new Audio();
+          audio.autoplay = true;
+          remoteAgentAudioRef.current = audio;
+        }
+        audio.srcObject = event.streams[0];
+        audio.play().catch((err) => console.warn("Customer play remote audio error:", err));
+        isWebRtcConnectedRef.current = true;
+        setIsWebRtcConnected(true);
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          fetch("/api/voice/webrtc/signal", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              callId,
+              role: "customer",
+              type: "candidate",
+              data: event.candidate,
+            }),
+          }).catch(() => {});
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        console.log("WebRTC (Customer) state:", pc.connectionState);
+        if (pc.connectionState === "connected") {
+          isWebRtcConnectedRef.current = true;
+          setIsWebRtcConnected(true);
+        } else if (pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+          isWebRtcConnectedRef.current = false;
+          setIsWebRtcConnected(false);
+        }
+      };
+
+      // Poll for Agent's Offer and ICE Candidates
+      webrtcSignalPollRef.current = setInterval(async () => {
+        if (!isCallActiveRef.current || callStatusRef.current !== "agent_connected" || pc.connectionState === "closed") {
+          if (webrtcSignalPollRef.current) clearInterval(webrtcSignalPollRef.current);
+          return;
+        }
+
+        try {
+          const res = await fetch(
+            `/api/voice/webrtc/signal?callId=${callId}&role=customer&since=${lastCustomerSignalTimeRef.current}`
+          );
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data.serverTime) lastCustomerSignalTimeRef.current = data.serverTime;
+
+          for (const sig of data.signals || []) {
+            if (sig.type === "offer" && pc.signalingState === "stable") {
+              await pc.setRemoteDescription(new RTCSessionDescription(sig.data));
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+
+              await fetch("/api/voice/webrtc/signal", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  callId,
+                  role: "customer",
+                  type: "answer",
+                  data: answer,
+                }),
+              });
+            } else if (sig.type === "candidate") {
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(sig.data));
+              } catch {}
+            } else if (sig.type === "leave") {
+              handleEndCallRef.current();
+            }
+          }
+        } catch {}
+      }, 350);
+    } catch (err) {
+      console.warn("WebRTC customer init error:", err);
+    }
+  }, []);
+
   // ─── Transfer to Human Agent (10s Melody Tune -> Announcement -> Repeat) ──
   const handleTransferToHuman = async () => {
     const activeCallId = callIdRef.current;
@@ -793,7 +929,7 @@ export default function WidgetPage({
                 setCallStatus("agent_connected");
                 callStatusRef.current = "agent_connected";
                 const agentNameStr = statusData.transferredTo || "প্রতিনিধি";
-                setTransferMessage(`✅ প্রতিনিধি (${agentNameStr}) যুক্ত হয়েছেন!`);
+                setTransferMessage(`✅ প্রতিনিধি (${agentNameStr}) যুক্ত হয়েছেন! সরাসরি কথা বলুন`);
 
                 // Mark any messages sent before this moment as already seen
                 try {
@@ -810,10 +946,13 @@ export default function WidgetPage({
                   }
                 } catch {}
 
-                // Voice announcement that agent is connected
-                playSpeechAudio(`আমাদের প্রতিনিধি ${agentNameStr} কলটি রিসিভ করেছেন। আপনি এখন কথা বলুন।`, () => {
+                // Voice announcement and immediately connect WebRTC live voice
+                playSpeechAudio(`প্রতিনিধি ${agentNameStr} যুক্ত হয়েছেন। আপনি কথা বলুন।`, () => {
                   listenNextTurnRef.current();
                 });
+
+                // Connect direct peer-to-peer audio (WhatsApp/IMO style)
+                initWebRTCAsCustomer(activeCallId);
 
                 // Start polling for human agent messages and voice
                 if (agentStreamPollRef.current) clearInterval(agentStreamPollRef.current);
@@ -847,57 +986,61 @@ export default function WidgetPage({
                             { speaker: "ai", text: "👨‍💼 প্রতিনিধি: (লাইভ ভয়েস...)" },
                           ]);
 
-                          try {
-                            speechRecognitionRef.current?.stop();
-                          } catch {}
+                          // Only play fallback audio clip if WebRTC direct audio is NOT connected
+                          if (!isWebRtcConnectedRef.current) {
+                            try {
+                              speechRecognitionRef.current?.stop();
+                            } catch {}
 
-                          const audioUri = m.transcriptText.slice("AUDIO_BASE64:".length);
-                          const audio = new Audio(audioUri);
-                          currentAudioRef.current = audio;
-                          setIsAiSpeaking(true);
-                          isAiSpeakingRef.current = true;
+                            const audioUri = m.transcriptText.slice("AUDIO_BASE64:".length);
+                            const audio = new Audio(audioUri);
+                            currentAudioRef.current = audio;
+                            setIsAiSpeaking(true);
+                            isAiSpeakingRef.current = true;
 
-                          audio.onended = () => {
-                            setIsAiSpeaking(false);
-                            isAiSpeakingRef.current = false;
-                            if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                              listenNextTurnRef.current();
-                            }
-                          };
+                            audio.onended = () => {
+                              setIsAiSpeaking(false);
+                              isAiSpeakingRef.current = false;
+                              if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                                listenNextTurnRef.current();
+                              }
+                            };
 
-                          audio.onerror = () => {
-                            setIsAiSpeaking(false);
-                            isAiSpeakingRef.current = false;
-                            if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                              listenNextTurnRef.current();
-                            }
-                          };
+                            audio.onerror = () => {
+                              setIsAiSpeaking(false);
+                              isAiSpeakingRef.current = false;
+                              if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                                listenNextTurnRef.current();
+                              }
+                            };
 
-                          audio.play().catch((err) => {
-                            console.warn("Direct voice audio play error:", err);
-                            setIsAiSpeaking(false);
-                            isAiSpeakingRef.current = false;
-                            if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                              listenNextTurnRef.current();
-                            }
-                          });
+                            audio.play().catch((err) => {
+                              console.warn("Direct voice audio play error:", err);
+                              setIsAiSpeaking(false);
+                              isAiSpeakingRef.current = false;
+                              if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                                listenNextTurnRef.current();
+                              }
+                            });
+                          }
                         } else {
                           setCallTranscript((prev) => [
                             ...prev,
                             { speaker: "ai", text: `👨‍💼 প্রতিনিধি: ${m.transcriptText}` },
                           ]);
 
-                          // Stop mic temporarily while representative's audio is playing to prevent echo
-                          try {
-                            speechRecognitionRef.current?.stop();
-                          } catch {}
+                          // If WebRTC direct voice is NOT active, synthesize text into speech as fallback
+                          if (!isWebRtcConnectedRef.current) {
+                            try {
+                              speechRecognitionRef.current?.stop();
+                            } catch {}
 
-                          // Speak representative's words out loud to the customer
-                          playSpeechAudio(m.transcriptText, () => {
-                            if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                              listenNextTurnRef.current();
-                            }
-                          });
+                            playSpeechAudio(m.transcriptText, () => {
+                              if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
+                                listenNextTurnRef.current();
+                              }
+                            });
+                          }
                         }
                         break;
                       }
@@ -914,7 +1057,6 @@ export default function WidgetPage({
       setTransferMessage("ট্রান্সফারে সাময়িক সমস্যা। AI পুনরায় সাহায্য করছে।");
       setCallStatus("active");
       callStatusRef.current = "active";
-      listenNextTurnRef.current();
     }
   };
 
@@ -943,6 +1085,41 @@ export default function WidgetPage({
       agentStreamPollRef.current = null;
     }
     playedHumanMsgIdsRef.current.clear();
+
+    // Clean up WebRTC peer connection & media
+    if (webrtcSignalPollRef.current) {
+      clearInterval(webrtcSignalPollRef.current);
+      webrtcSignalPollRef.current = null;
+    }
+    const currentActiveCallId = callIdRef.current;
+    if (webrtcPcRef.current) {
+      if (currentActiveCallId) {
+        fetch("/api/voice/webrtc/signal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            callId: currentActiveCallId,
+            role: "customer",
+            type: "leave",
+          }),
+        }).catch(() => {});
+      }
+      try {
+        webrtcPcRef.current.close();
+      } catch {}
+      webrtcPcRef.current = null;
+    }
+    if (remoteAgentAudioRef.current) {
+      remoteAgentAudioRef.current.pause();
+      remoteAgentAudioRef.current.srcObject = null;
+      remoteAgentAudioRef.current = null;
+    }
+    if (customerMediaStreamRef.current) {
+      customerMediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      customerMediaStreamRef.current = null;
+    }
+    isWebRtcConnectedRef.current = false;
+    setIsWebRtcConnected(false);
 
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
@@ -1280,11 +1457,9 @@ export default function WidgetPage({
 
             <p className="text-sm font-semibold mt-4 text-emerald-200">
               {callStatus === "agent_connected"
-                ? isAiSpeaking
-                  ? "👨‍💼 প্রতিনিধি কথা বলছেন..."
-                  : isCustomerSpeaking
-                  ? "👂 আপনার কথা শুনছি (কথা বলুন)..."
-                  : "👨‍💼 প্রতিনিধি লাইনে আছেন (কথা বলুন)..."
+                ? isWebRtcConnected
+                  ? "🟢 সরাসরি লাইভ ভয়েস (WhatsApp/IMO কল) — কথা বলুন"
+                  : "👨‍💼 প্রতিনিধি যুক্ত হয়েছেন (ভয়েস সংযুক্ত হচ্ছে...)"
                 : callStatus === "transferring"
                 ? "ড্যাশবোর্ডে রিং হচ্ছে... প্রতিনিধি যুক্ত হওয়ার অপেক্ষা"
                 : isAiSpeaking
@@ -1334,7 +1509,15 @@ export default function WidgetPage({
               {/* Mute Button */}
               <button
                 type="button"
-                onClick={() => setIsMuted(!isMuted)}
+                onClick={() => {
+                  const next = !isMuted;
+                  setIsMuted(next);
+                  if (customerMediaStreamRef.current) {
+                    customerMediaStreamRef.current.getAudioTracks().forEach((track) => {
+                      track.enabled = !next;
+                    });
+                  }
+                }}
                 className={`p-3.5 rounded-full transition cursor-pointer shrink-0 ${
                   isMuted
                     ? "bg-red-500 text-white"

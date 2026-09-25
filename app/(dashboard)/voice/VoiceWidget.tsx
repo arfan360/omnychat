@@ -149,10 +149,10 @@ export default function VoiceWidget() {
         const blob = await res.blob();
         const audio = new Audio(URL.createObjectURL(blob));
         audio.onended = () => {
-          setTimeout(() => doneCallback(), 600);
+          setTimeout(() => doneCallback(), 150);
         };
         audio.onerror = () => {
-          setTimeout(() => doneCallback(), 300);
+          setTimeout(() => doneCallback(), 100);
         };
         await audio.play();
         return;
@@ -166,14 +166,14 @@ export default function VoiceWidget() {
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = "bn-BD";
       utterance.onend = () => {
-        setTimeout(() => doneCallback(), 600);
+        setTimeout(() => doneCallback(), 150);
       };
       utterance.onerror = () => {
-        setTimeout(() => doneCallback(), 300);
+        setTimeout(() => doneCallback(), 100);
       };
       window.speechSynthesis.speak(utterance);
     } else {
-      setTimeout(() => doneCallback(), 300);
+      setTimeout(() => doneCallback(), 100);
     }
   }, []);
 
