@@ -1,5 +1,5 @@
-import { drizzle } from "drizzle-orm/neon-http";
-import { neon } from "@neondatabase/serverless";
+import { drizzle } from "drizzle-orm/neon-serverless";
+import { Pool } from "@neondatabase/serverless";
 import * as coreSchema from "./schema.core";
 import * as authSchema from "./schema.auth";
 import * as aiSchema from "./schema.ai";
@@ -10,10 +10,9 @@ import * as voiceSchema from "./schema.voice";
 import * as broadcastSchema from "./schema.broadcast";
 
 /**
- * Neon serverless HTTP driver — fits Vercel's serverless/edge functions
- * (no persistent TCP pool to manage). A queue worker doing high-frequency
- * background jobs should use `drizzle-orm/neon-serverless` with a pooled
- * `Pool` instead of per-query HTTP.
+ * Neon serverless Pool driver — required because tenant RLS uses
+ * transaction-scoped `SET LOCAL`/`set_config` values. The HTTP driver does
+ * not support transactions, so it cannot safely activate the RLS context.
  *
  * DATABASE_URL must point at a real Neon project — none exists in this
  * build environment, so this client has not been exercised against a
@@ -23,7 +22,7 @@ import * as broadcastSchema from "./schema.broadcast";
 const connectionString =
   process.env.DATABASE_URL ||
   "postgresql://placeholder:placeholder@localhost:5432/placeholder";
-const sql = neon(connectionString);
+const pool = new Pool({ connectionString });
 
 export const schema = {
   ...coreSchema,
@@ -36,4 +35,4 @@ export const schema = {
   ...broadcastSchema,
 };
 
-export const db = drizzle(sql, { schema });
+export const db = drizzle(pool, { schema });
