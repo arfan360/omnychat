@@ -263,6 +263,8 @@ export default function WidgetPage({
   const runTransferHoldCycleRef = useRef<() => void>(() => {});
   const handleEndCallRef = useRef<() => void>(() => {});
   const lastAiSpokenTextRef = useRef<string>("");
+  // Mutex: prevent multiple simultaneous listenNextTurn() invocations that cause rapid looping
+  const isListeningRef = useRef<boolean>(false);
 
   // WebRTC Customer P2P Call Refs
   const webrtcPcRef = useRef<RTCPeerConnection | null>(null);
@@ -277,6 +279,9 @@ export default function WidgetPage({
   const isPlayingAudioRef = useRef<boolean>(false);
   // Customer mic audio chunking ref (for relay to agent when WebRTC not connected)
   const customerAudioChunkIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Human agent voice playback — completely separate from AI isAiSpeaking state
+  const humanVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
+  const isHumanVoicePlayingRef = useRef<boolean>(false);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -418,6 +423,10 @@ export default function WidgetPage({
           setTimeout(() => {
             setIsAiSpeaking(false);
             isAiSpeakingRef.current = false;
+            // Clear echo guard after AI finishes — prevents old AI text from blocking new customer speech
+            setTimeout(() => {
+              lastAiSpokenTextRef.current = "";
+            }, 3000);
             onEnd?.();
           }, 150);
         };
@@ -425,6 +434,7 @@ export default function WidgetPage({
           setTimeout(() => {
             setIsAiSpeaking(false);
             isAiSpeakingRef.current = false;
+            lastAiSpokenTextRef.current = "";
             onEnd?.();
           }, 100);
         };
@@ -469,12 +479,13 @@ export default function WidgetPage({
   // Instantiates a fresh SpeechRecognition on EVERY turn so Android Chrome never fails with InvalidStateError
   const listenNextTurn = useCallback(() => {
     if (!isCallActiveRef.current) return;
-    if (callStatusRef.current === "transferring") return;
-    // When agent is connected and not on WebRTC, audio chunking handles mic — skip SpeechRecognition
-    if (callStatusRef.current === "agent_connected" && !isWebRtcConnectedRef.current) return;
-    // ANTI-ECHO GUARD: Never listen while AI or representative is actively speaking
+    // Human representative or transfer mode uses direct live WebRTC/audio streams, NEVER SpeechRecognition
+    if (callStatusRef.current !== "active") return;
+    // ANTI-ECHO GUARD: Never listen while AI is actively speaking
     if (isAiSpeakingRef.current) return;
     if (currentAudioRef.current && !currentAudioRef.current.paused) return;
+    // MUTEX: If already listening, don't start another instance (prevents rapid looping)
+    if (isListeningRef.current) return;
     if (typeof window === "undefined") return;
 
     const win = window as unknown as WindowWithSpeech;
@@ -484,6 +495,9 @@ export default function WidgetPage({
       console.warn("SpeechRecognition not supported in this browser.");
       return;
     }
+
+    // Mark as listening BEFORE creating recognizer to prevent re-entry
+    isListeningRef.current = true;
 
     // Clean up any stale previous recognizer instance
     try {
@@ -497,7 +511,13 @@ export default function WidgetPage({
       recognizer.interimResults = false;
 
       recognizer.onstart = () => {
+        if (!isCallActiveRef.current || callStatusRef.current !== "active") {
+          isListeningRef.current = false;
+          try { recognizer.abort?.(); } catch {}
+          return;
+        }
         if (isAiSpeakingRef.current || (currentAudioRef.current && !currentAudioRef.current.paused)) {
+          isListeningRef.current = false;
           try {
             recognizer.abort?.();
           } catch {}
@@ -508,45 +528,57 @@ export default function WidgetPage({
       };
 
       recognizer.onend = () => {
+        isListeningRef.current = false;  // Release mutex so next turn can start
         setIsCustomerSpeaking(false);
         isCustomerSpeakingRef.current = false;
         if (
           isCallActiveRef.current &&
-          (callStatusRef.current === "active" || callStatusRef.current === "agent_connected") &&
+          callStatusRef.current === "active" &&
           !isAiSpeakingRef.current
         ) {
           setTimeout(() => {
             listenNextTurnRef.current();
-          }, 150);
+          }, 200);  // Slightly longer to prevent rapid flicker
         }
       };
 
-      recognizer.onerror = () => {
+      recognizer.onerror = (evt: { error: string }) => {
+        isListeningRef.current = false;  // Release mutex
         setIsCustomerSpeaking(false);
         isCustomerSpeakingRef.current = false;
-        // If silence or no speech detected, keep listening patiently if call is still active and AI isn't speaking
+        // For "aborted" errors, don't restart — it was aborted intentionally
+        if (evt?.error === "aborted") return;
+        // For no-speech / network errors, retry with longer delay to avoid rapid loop
         if (
           isCallActiveRef.current &&
-          (callStatusRef.current === "active" || callStatusRef.current === "agent_connected") &&
+          callStatusRef.current === "active" &&
           !isAiSpeakingRef.current
         ) {
           setTimeout(() => {
             listenNextTurnRef.current();
-          }, 150);
+          }, 500);  // Longer delay to break potential tight loops
         }
       };
 
       recognizer.onresult = async (e: SpeechRecognitionEventLike) => {
+        // If call has transitioned away from AI mode, discard immediately
+        if (!isCallActiveRef.current || callStatusRef.current !== "active") {
+          isListeningRef.current = false;
+          return;
+        }
+
         // ANTI-ECHO GUARD LAYER 1: If AI is speaking or audio is still playing, DISCARD immediately!
         if (isAiSpeakingRef.current || (currentAudioRef.current && !currentAudioRef.current.paused)) {
+          isListeningRef.current = false;
           return;
         }
 
         const transcript = e.results[0]?.[0]?.transcript?.trim();
         if (!transcript) {
+          isListeningRef.current = false;
           if (
             isCallActiveRef.current &&
-            (callStatusRef.current === "active" || callStatusRef.current === "agent_connected") &&
+            callStatusRef.current === "active" &&
             !isAiSpeakingRef.current
           ) {
             setTimeout(() => listenNextTurnRef.current(), 500);
@@ -554,13 +586,15 @@ export default function WidgetPage({
           return;
         }
 
-        // ANTI-ECHO GUARD LAYER 2: If the recognized transcript matches what AI just said, DISCARD as echo!
+        // ANTI-ECHO GUARD LAYER 2: Only block if very close match and text is still recent
         if (lastAiSpokenTextRef.current) {
           const normInput = transcript.replace(/[\s\p{P}]/gu, "").toLowerCase();
           const normAi = lastAiSpokenTextRef.current.replace(/[\s\p{P}]/gu, "").toLowerCase();
-          if (normInput.length > 2 && (normAi.includes(normInput) || normInput.includes(normAi))) {
+          // Only discard if input is very short AND nearly identical to what AI said
+          if (normInput.length > 2 && normInput.length < 15 && normAi.includes(normInput)) {
+            isListeningRef.current = false;
             setTimeout(() => {
-              if (isCallActiveRef.current && !isAiSpeakingRef.current) {
+              if (isCallActiveRef.current && callStatusRef.current === "active" && !isAiSpeakingRef.current) {
                 listenNextTurnRef.current();
               }
             }, 400);
@@ -570,6 +604,7 @@ export default function WidgetPage({
 
         setIsCustomerSpeaking(false);
         isCustomerSpeakingRef.current = false;
+        isListeningRef.current = false;  // Release mutex — we have a result, backend call will manage next turn
         setCallTranscript((prev) => [...prev, { speaker: "customer", text: transcript }]);
 
         const activeCallId = callIdRef.current;
@@ -602,22 +637,26 @@ export default function WidgetPage({
             // Play AI response and IMMEDIATELY trigger next turn listening when finished
             playSpeechAudio(data.reply, () => {
               setTimeout(() => {
-                if (isCallActiveRef.current && (callStatusRef.current === "active" || callStatusRef.current === "agent_connected")) {
+                if (isCallActiveRef.current && callStatusRef.current === "active") {
                   listenNextTurnRef.current();
                 }
               }, 400);
             });
           } else {
-            // Re-arm listening if no reply (e.g. speaking with human agent)
+            // Re-arm listening if no reply
             setTimeout(() => {
-              if (isCallActiveRef.current && (callStatusRef.current === "active" || callStatusRef.current === "agent_connected")) {
+              if (isCallActiveRef.current && callStatusRef.current === "active") {
                 listenNextTurnRef.current();
               }
             }, 500);
           }
         } catch (err) {
           console.error("Turn processing error:", err);
-          setTimeout(() => listenNextTurnRef.current(), 1000);
+          setTimeout(() => {
+            if (isCallActiveRef.current && callStatusRef.current === "active") {
+              listenNextTurnRef.current();
+            }
+          }, 1000);
         }
       };
 
@@ -625,6 +664,7 @@ export default function WidgetPage({
       recognizer.start();
     } catch (e) {
       console.warn("Failed to start recognizer:", e);
+      isListeningRef.current = false;  // Release mutex on failure
       setTimeout(() => {
         if (isCallActiveRef.current && callStatusRef.current === "active") {
           listenNextTurnRef.current();
@@ -849,6 +889,9 @@ export default function WidgetPage({
         }
       };
 
+      const pendingCandidates: RTCIceCandidateInit[] = [];
+      const processedSignalIds = new Set<string>();
+
       // Poll for Agent's Offer and ICE Candidates
       webrtcSignalPollRef.current = setInterval(async () => {
         if (!isCallActiveRef.current || callStatusRef.current !== "agent_connected" || pc.connectionState === "closed") {
@@ -858,38 +901,58 @@ export default function WidgetPage({
 
         try {
           const res = await fetch(
-            `/api/voice/webrtc/signal?callId=${callId}&role=customer&since=${lastCustomerSignalTimeRef.current}`
+            `/api/voice/webrtc/signal?callId=${callId}&role=customer&since=${Date.now() - 60000}`
           );
           if (!res.ok) return;
           const data = await res.json();
-          if (data.serverTime) lastCustomerSignalTimeRef.current = data.serverTime;
 
           for (const sig of data.signals || []) {
-            if (sig.type === "offer" && pc.signalingState === "stable") {
-              await pc.setRemoteDescription(new RTCSessionDescription(sig.data));
-              const answer = await pc.createAnswer();
-              await pc.setLocalDescription(answer);
+            if (processedSignalIds.has(sig.id)) continue;
+            processedSignalIds.add(sig.id);
 
-              await fetch("/api/voice/webrtc/signal", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  callId,
-                  role: "customer",
-                  type: "answer",
-                  data: answer,
-                }),
-              });
+            if (sig.type === "offer") {
+              if (pc.signalingState === "stable") {
+                await pc.setRemoteDescription(new RTCSessionDescription(sig.data));
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+
+                await fetch("/api/voice/webrtc/signal", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    callId,
+                    role: "customer",
+                    type: "answer",
+                    data: answer,
+                  }),
+                });
+
+                // Flush buffered ICE candidates
+                for (const cand of pendingCandidates) {
+                  try {
+                    await pc.addIceCandidate(new RTCIceCandidate(cand));
+                  } catch (e) {
+                    console.warn("Customer flush ICE candidate error:", e);
+                  }
+                }
+                pendingCandidates.length = 0;
+              }
             } else if (sig.type === "candidate") {
-              try {
-                await pc.addIceCandidate(new RTCIceCandidate(sig.data));
-              } catch {}
+              if (!pc.remoteDescription) {
+                pendingCandidates.push(sig.data);
+              } else {
+                try {
+                  await pc.addIceCandidate(new RTCIceCandidate(sig.data));
+                } catch (e) {
+                  console.warn("Customer addIceCandidate error:", e);
+                }
+              }
             } else if (sig.type === "leave") {
               handleEndCallRef.current();
             }
           }
         } catch {}
-      }, 350);
+      }, 150);
     } catch (err) {
       console.warn("WebRTC customer init error:", err);
     }
@@ -970,38 +1033,55 @@ export default function WidgetPage({
                   }
                 } catch {}
 
-                // Voice announcement and immediately connect WebRTC live voice
-                playSpeechAudio(`প্রতিনিধি ${agentNameStr} যুক্ত হয়েছেন। আপনি কথা বলুন।`, () => {
-                  listenNextTurnRef.current();
-                });
+                // CRITICAL: Stop speech recognition completely in human-to-human call (IMO/WhatsApp mode)
+                // In human mode, there is ZERO speech recognition — only live direct voice streaming
+                try {
+                  speechRecognitionRef.current?.abort?.();
+                  speechRecognitionRef.current = null;
+                } catch {}
+                // Also cancel any AI state flags — human mode is completely separate
+                setIsAiSpeaking(false);
+                isAiSpeakingRef.current = false;
+                setIsCustomerSpeaking(false);
+                isCustomerSpeakingRef.current = false;
+
+                // Brief connection announcement using browser TTS (won't block mic or mess up states)
+                if (typeof window !== "undefined" && "speechSynthesis" in window) {
+                  try {
+                    window.speechSynthesis.cancel();
+                    const ann = new SpeechSynthesisUtterance(`প্রতিনিধি যুক্ত হয়েছেন। সরাসরি কথা বলুন।`);
+                    ann.lang = "bn-BD";
+                    ann.volume = 0.8;
+                    window.speechSynthesis.speak(ann);
+                  } catch {}
+                }
 
                 // Connect direct peer-to-peer audio (WhatsApp/IMO style)
                 initWebRTCAsCustomer(activeCallId);
 
-                // ─── Start Customer Mic → DB Audio Relay ─────────────────────
-                // Customer's real voice sent as chunks so agent hears actual voice (not text-to-speech)
+                // ─── Start Customer Mic → DB Audio Relay (Fallback if P2P blocked) ───
                 if (customerAudioChunkIntervalRef.current) {
                   clearInterval(customerAudioChunkIntervalRef.current);
                   customerAudioChunkIntervalRef.current = null;
                 }
 
-                let customerMicStream: MediaStream | null = null;
                 let custMimeType = "audio/webm";
                 try {
                   if (typeof MediaRecorder !== "undefined") {
                     if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) custMimeType = "audio/webm;codecs=opus";
                     else if (MediaRecorder.isTypeSupported("audio/mp4")) custMimeType = "audio/mp4";
                   }
-                  customerMicStream = await navigator.mediaDevices.getUserMedia({
-                    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-                  });
-                  customerMediaStreamRef.current = customerMicStream;
+                  if (!customerMediaStreamRef.current || !customerMediaStreamRef.current.active) {
+                    customerMediaStreamRef.current = await navigator.mediaDevices.getUserMedia({
+                      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                    });
+                  }
                 } catch {
-                  // Mic access denied — relay won't work but WebRTC may still work
+                  // Mic access denied
                 }
 
                 const sendCustomerChunk = () => {
-                  if (isWebRtcConnectedRef.current) return; // WebRTC handles it — skip relay
+                  if (isWebRtcConnectedRef.current) return; // WebRTC handles it in real-time — skip relay
                   if (!isCallActiveRef.current || callStatusRef.current !== "agent_connected") return;
                   const stream = customerMediaStreamRef.current;
                   if (!stream || !stream.active) return;
@@ -1033,75 +1113,54 @@ export default function WidgetPage({
                       reader.readAsDataURL(blob);
                     };
                     recorder.start();
-                    setTimeout(() => { if (recorder.state === "recording") { try { recorder.stop(); } catch {} } }, 1200);
+                    setTimeout(() => { if (recorder.state === "recording") { try { recorder.stop(); } catch {} } }, 500);
                   } catch {}
                 };
 
-                if (customerMicStream) {
+                if (customerMediaStreamRef.current) {
                   sendCustomerChunk();
-                  customerAudioChunkIntervalRef.current = setInterval(sendCustomerChunk, 1500);
+                  customerAudioChunkIntervalRef.current = setInterval(sendCustomerChunk, 650);
                 }
                 // ─────────────────────────────────────────────────────────────
 
-                // Reset audio queue on new connection
-                audioQueueRef.current = [];
-                isPlayingAudioRef.current = false;
+                // Helper: play incoming representative REAL LIVE voice immediately.
+                // This is COMPLETELY SEPARATE from the AI speaking state — it NEVER touches
+                // isAiSpeaking or speechRecognition (human mode has no recognition).
+                const playLiveAgentAudioChunk = (audioUri: string) => {
+                  if (!isCallActiveRef.current || callStatusRef.current !== "agent_connected") return;
+                  if (isWebRtcConnectedRef.current) return;
 
-                // Helper: drain audio queue sequentially (no overlapping playback)
-                const drainAudioQueue = () => {
-                  if (isPlayingAudioRef.current) return;
-                  if (audioQueueRef.current.length === 0) return;
+                  // Purge any stale backlog so representative voice never delays by 2-5 seconds
+                  audioQueueRef.current = [];
 
-                  const audioUri = audioQueueRef.current.shift()!;
-                  isPlayingAudioRef.current = true;
-
-                  try {
-                    speechRecognitionRef.current?.stop();
-                  } catch {}
-
-                  setIsAiSpeaking(true);
-                  isAiSpeakingRef.current = true;
+                  // Immediately cut off previous human voice chunk to jump to freshest live speech
+                  if (humanVoiceAudioRef.current) {
+                    try {
+                      humanVoiceAudioRef.current.pause();
+                      humanVoiceAudioRef.current.currentTime = 0;
+                    } catch {}
+                    humanVoiceAudioRef.current = null;
+                  }
 
                   const audio = new Audio(audioUri);
-                  currentAudioRef.current = audio;
+                  humanVoiceAudioRef.current = audio;
+                  isHumanVoicePlayingRef.current = true;
 
                   const onDone = () => {
-                    isPlayingAudioRef.current = false;
-                    setIsAiSpeaking(false);
-                    isAiSpeakingRef.current = false;
-                    // Play next chunk if available
-                    if (audioQueueRef.current.length > 0) {
-                      setTimeout(drainAudioQueue, 50);
-                    } else if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                      listenNextTurnRef.current();
+                    isHumanVoicePlayingRef.current = false;
+                    if (humanVoiceAudioRef.current === audio) {
+                      humanVoiceAudioRef.current = null;
                     }
                   };
-
                   audio.onended = onDone;
-                  audio.onerror = () => {
-                    isPlayingAudioRef.current = false;
-                    setIsAiSpeaking(false);
-                    isAiSpeakingRef.current = false;
-                    // Skip bad chunk, play next
-                    if (audioQueueRef.current.length > 0) {
-                      setTimeout(drainAudioQueue, 50);
-                    } else if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                      listenNextTurnRef.current();
-                    }
-                  };
-
+                  audio.onerror = onDone;
                   audio.play().catch(() => {
-                    isPlayingAudioRef.current = false;
-                    setIsAiSpeaking(false);
-                    isAiSpeakingRef.current = false;
-                    if (audioQueueRef.current.length > 0) {
-                      setTimeout(drainAudioQueue, 50);
-                    }
+                    isHumanVoicePlayingRef.current = false;
                   });
                 };
 
                 // Start polling for human agent messages and voice
-                // Poll at 800ms for near-real-time relay feel
+                // Poll at 350ms for near-instant relay feel
                 if (agentStreamPollRef.current) clearInterval(agentStreamPollRef.current);
                 agentStreamPollRef.current = setInterval(async () => {
                   if (!isCallActiveRef.current || callStatusRef.current !== "agent_connected") {
@@ -1131,34 +1190,22 @@ export default function WidgetPage({
                           // Only relay audio when WebRTC P2P is NOT connected
                           if (!isWebRtcConnectedRef.current) {
                             const audioUri = m.transcriptText.slice("AUDIO_BASE64:".length);
-                            // Add to queue for sequential (non-overlapping) playback
-                            audioQueueRef.current.push(audioUri);
-                            drainAudioQueue();
+                            playLiveAgentAudioChunk(audioUri);
                           }
-                        } else {
+                        } else if (m.transcriptText && !m.transcriptText.startsWith("CUSTOMER_AUDIO_BASE64:")) {
+                          // Plain text from representative — show in transcript
                           setCallTranscript((prev) => [
                             ...prev,
                             { speaker: "ai", text: `👨‍💼 প্রতিনিধি: ${m.transcriptText}` },
                           ]);
-
-                          // Text-to-speech fallback if no WebRTC and no audio chunk
-                          if (!isWebRtcConnectedRef.current) {
-                            try {
-                              speechRecognitionRef.current?.stop();
-                            } catch {}
-
-                            playSpeechAudio(m.transcriptText, () => {
-                              if (isCallActiveRef.current && callStatusRef.current === "agent_connected") {
-                                listenNextTurnRef.current();
-                              }
-                            });
-                          }
+                          // NOTE: No TTS playback in human mode — agent's real voice comes via audio chunks
+                          // If somehow there is no audio chunk, show text but do NOT synthesize
                         }
                         // Process all new messages in this poll (not just break after first)
                       }
                     }
                   } catch {}
-                }, 800);
+                }, 350);
               }
             }
           } catch {}
@@ -1238,15 +1285,36 @@ export default function WidgetPage({
     isWebRtcConnectedRef.current = false;
     setIsWebRtcConnected(false);
 
+    // IMMEDIATELY KILL ALL AUDIO AND CLEAR ALL QUEUES
+    audioQueueRef.current = [];
+    isPlayingAudioRef.current = false;
+    setIsAiSpeaking(false);
+    isAiSpeakingRef.current = false;
+
     if (currentAudioRef.current) {
-      currentAudioRef.current.pause();
+      try {
+        currentAudioRef.current.pause();
+        currentAudioRef.current.currentTime = 0;
+        currentAudioRef.current.src = "";
+      } catch {}
       currentAudioRef.current = null;
     }
+    // Also kill human voice audio (agent's live voice relay)
+    if (humanVoiceAudioRef.current) {
+      try {
+        humanVoiceAudioRef.current.pause();
+        humanVoiceAudioRef.current.currentTime = 0;
+        humanVoiceAudioRef.current.src = "";
+      } catch {}
+      humanVoiceAudioRef.current = null;
+    }
+    isHumanVoicePlayingRef.current = false;
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
     try {
-      speechRecognitionRef.current?.stop();
+      speechRecognitionRef.current?.abort?.();
+      speechRecognitionRef.current = null;
     } catch {}
 
     const activeCallId = callIdRef.current;
@@ -1594,18 +1662,24 @@ export default function WidgetPage({
 
             {/* Live Transcript Snippet */}
             <div className="mt-4 max-h-28 overflow-y-auto px-4 py-2 bg-black/25 rounded-xl w-full text-left text-[11.5px] text-white/90 space-y-1.5">
-              {callTranscript.slice(-3).map((item, idx) => (
-                <p key={idx}>
-                  <strong className="text-[#25D366]">
-                    {item.speaker === "customer"
-                      ? "আপনি: "
-                      : item.text.startsWith("👨‍💼")
-                      ? ""
-                      : "এআই: "}
-                  </strong>
-                  {item.text}
-                </p>
-              ))}
+              {callTranscript.slice(-3).map((item, idx) => {
+                let displayText = item.text;
+                if (displayText.startsWith("CUSTOMER_AUDIO_BASE64:") || displayText.startsWith("AUDIO_BASE64:")) {
+                  displayText = "🎙️ (লাইভ ভয়েস অডিও কথা বলছেন...)";
+                }
+                return (
+                  <p key={idx}>
+                    <strong className="text-[#25D366]">
+                      {item.speaker === "customer"
+                        ? "আপনি: "
+                        : item.text.startsWith("👨‍💼")
+                        ? ""
+                        : "এআই: "}
+                    </strong>
+                    {displayText}
+                  </p>
+                );
+              })}
             </div>
           </div>
 

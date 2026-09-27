@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
   // Return signals sent by the counterpart
   const targetSender = role === "agent" ? "customer" : "agent";
   const newSignals = allSignals.filter(
-    (s) => s.sender === targetSender && s.timestamp > since
+    (s) => s.sender === targetSender && s.timestamp >= since
   );
 
   return NextResponse.json({

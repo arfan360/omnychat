@@ -145,7 +145,8 @@ export default function LiveCallNotifier() {
   const animFrameRef = useRef<number | null>(null);
   const speechRecognizerRef = useRef<SpeechRecognitionLike | null>(null);
   const handleEndActiveCallRef = useRef<() => void>(() => undefined);
-  const drainAgentAudioQueueRef = useRef<() => void>(() => undefined);
+  const agentAudioQueueRef = useRef<string[]>([]);
+  const isAgentPlayingAudioRef = useRef<boolean>(false);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const signalPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -285,60 +286,6 @@ export default function LiveCallNotifier() {
     }
   }, []);
 
-  // ─── Real-Time Speech Recognition for Representative ─────────────────────
-  const startAgentSpeechRecognizer = useCallback(() => {
-    if (typeof window === "undefined") return;
-    const win = window as Window & {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SpeechRec) return;
-
-    try {
-      speechRecognizerRef.current?.stop();
-    } catch {}
-
-    try {
-      const recognizer = new SpeechRec();
-      recognizer.lang = "bn-BD";
-      recognizer.continuous = true;
-      recognizer.interimResults = false;
-
-      recognizer.onresult = (e: SpeechRecognitionResultEvent) => {
-        for (let i = e.resultIndex; i < e.results.length; i++) {
-          if (e.results[i].isFinal) {
-            const transcript = e.results[i][0]?.transcript?.trim();
-            if (transcript) {
-              sendAgentSpeech(transcript);
-            }
-          }
-        }
-      };
-
-      recognizer.onerror = () => {
-        // Silent recovery
-      };
-
-      recognizer.onend = () => {
-        if (activeCallIdRef.current && isMicListeningRef.current) {
-          setTimeout(() => {
-            if (activeCallIdRef.current && isMicListeningRef.current) {
-              try {
-                recognizer.start();
-              } catch {}
-            }
-          }, 300);
-        }
-      };
-
-      recognizer.start();
-      speechRecognizerRef.current = recognizer;
-    } catch (e) {
-      console.warn("SpeechRec start error:", e);
-    }
-  }, [sendAgentSpeech]);
-
   // ─── Direct WebRTC Peer-to-Peer Voice Call (Like WhatsApp / IMO) ─────────
   const initWebRTCAsAgent = useCallback(async (callId: string, localStream: MediaStream) => {
     try {
@@ -440,6 +387,9 @@ export default function LiveCallNotifier() {
         }),
       });
 
+      const pendingCandidates: RTCIceCandidateInit[] = [];
+      const processedSignalIds = new Set<string>();
+
       // Poll for customer's Answer & ICE Candidates
       signalPollRef.current = setInterval(async () => {
         if (!activeCallIdRef.current || pc.connectionState === "closed") {
@@ -449,25 +399,44 @@ export default function LiveCallNotifier() {
 
         try {
           const res = await fetch(
-            `/api/voice/webrtc/signal?callId=${callId}&role=agent&since=${lastSignalTimeRef.current}`
+            `/api/voice/webrtc/signal?callId=${callId}&role=agent&since=${Date.now() - 60000}`
           );
           if (!res.ok) return;
           const data = await res.json();
-          if (data.serverTime) lastSignalTimeRef.current = data.serverTime;
 
           for (const sig of data.signals || []) {
-            if (sig.type === "answer" && pc.signalingState === "have-local-offer") {
-              await pc.setRemoteDescription(new RTCSessionDescription(sig.data));
+            if (processedSignalIds.has(sig.id)) continue;
+            processedSignalIds.add(sig.id);
+
+            if (sig.type === "answer") {
+              if (pc.signalingState === "have-local-offer") {
+                await pc.setRemoteDescription(new RTCSessionDescription(sig.data));
+                // Flush buffered candidates
+                for (const cand of pendingCandidates) {
+                  try {
+                    await pc.addIceCandidate(new RTCIceCandidate(cand));
+                  } catch (e) {
+                    console.warn("Agent flush candidate error:", e);
+                  }
+                }
+                pendingCandidates.length = 0;
+              }
             } else if (sig.type === "candidate") {
-              try {
-                await pc.addIceCandidate(new RTCIceCandidate(sig.data));
-              } catch {}
+              if (!pc.remoteDescription) {
+                pendingCandidates.push(sig.data);
+              } else {
+                try {
+                  await pc.addIceCandidate(new RTCIceCandidate(sig.data));
+                } catch (e) {
+                  console.warn("Agent addIceCandidate error:", e);
+                }
+              }
             } else if (sig.type === "leave") {
               handleEndActiveCallRef.current();
             }
           }
         } catch {}
-      }, 350);
+      }, 150);
     } catch (err) {
       console.warn("WebRTC agent init error:", err);
     }
@@ -525,8 +494,8 @@ export default function LiveCallNotifier() {
         console.warn("Audio meter init error:", e);
       }
 
-      // Also start SpeechRecognition as secondary transcription helper
-      startAgentSpeechRecognizer();
+      // Live voice is sent directly via WebRTC P2P and ultra-low latency audio chunk relay,
+      // NOT converted to text or robot TTS.
       return stream;
     } catch (err: unknown) {
       console.warn("Microphone not available or permission denied:", err);
@@ -534,7 +503,7 @@ export default function LiveCallNotifier() {
       isMicListeningRef.current = false;
       return null;
     }
-  }, [startAgentSpeechRecognizer]);
+  }, []);
 
   const stopRealVoiceStream = useCallback(() => {
     isMicListeningRef.current = false;
@@ -663,20 +632,20 @@ export default function LiveCallNotifier() {
         };
 
         recorder.start();
-        // Record for 1.5 seconds then stop (triggers onstop → upload)
+        // Ultra-low latency chunking: 500ms record for instant real-time feel
         setTimeout(() => {
           if (recorder.state === "recording") {
             try { recorder.stop(); } catch {}
           }
-        }, 1500);
+        }, 500);
       } catch (e) {
         console.warn("Audio chunk record error:", e);
       }
     };
 
-    // Start first chunk immediately, then every 1.8s (1.5s record + 0.3s buffer)
+    // Start first chunk immediately, then repeat every 650ms
     recordAndSendChunk();
-    audioChunkIntervalRef.current = setInterval(recordAndSendChunk, 1800);
+    audioChunkIntervalRef.current = setInterval(recordAndSendChunk, 650);
   }, []);
 
 
@@ -752,30 +721,38 @@ export default function LiveCallNotifier() {
     }
   };
 
-  // Agent-side audio queue for playing customer voice chunks (no overlap)
-  const agentAudioQueueRef = useRef<string[]>([]);
-  const isAgentPlayingAudioRef = useRef<boolean>(false);
+  // Agent-side audio playback: plays newest live customer chunk immediately without queue lag
+  const playLiveCustomerAudioChunk = useCallback((audioUri: string) => {
+    // If call ended or WebRTC live P2P connected, do not play chunk
+    if (!activeCallIdRef.current || isWebRtcConnectedRef.current) return;
 
-  const drainAgentAudioQueue = useCallback(() => {
-    if (isAgentPlayingAudioRef.current) return;
-    if (agentAudioQueueRef.current.length === 0) return;
+    // Purge any stale backlog so customer voice is never delayed by 2-5 seconds
+    agentAudioQueueRef.current = [];
 
-    const audioUri = agentAudioQueueRef.current.shift()!;
-    isAgentPlayingAudioRef.current = true;
+    // Stop previous chunk immediately to switch to freshest live voice
+    if (currentCustomerAudioRef.current) {
+      try {
+        currentCustomerAudioRef.current.pause();
+        currentCustomerAudioRef.current.currentTime = 0;
+      } catch {}
+      currentCustomerAudioRef.current = null;
+    }
 
     const audio = new Audio(audioUri);
     currentCustomerAudioRef.current = audio;
+    isAgentPlayingAudioRef.current = true;
 
     const onDone = () => {
       isAgentPlayingAudioRef.current = false;
-      if (agentAudioQueueRef.current.length > 0) {
-        setTimeout(() => drainAgentAudioQueueRef.current(), 30);
+      if (currentCustomerAudioRef.current === audio) {
+        currentCustomerAudioRef.current = null;
       }
     };
     audio.onended = onDone;
-    audio.onerror = () => { isAgentPlayingAudioRef.current = false; setTimeout(() => drainAgentAudioQueueRef.current(), 30); };
+    audio.onerror = onDone;
     audio.play().catch(() => { isAgentPlayingAudioRef.current = false; });
   }, []);
+
   // ─── Poll Live Messages During Call ──────────────────────────────────────
   const pollMessages = useCallback(
     async (callId: string) => {
@@ -797,16 +774,14 @@ export default function LiveCallNotifier() {
               if (!isWebRtcConnectedRef.current) {
                 const isCustomerAudio = m.transcriptText.startsWith("CUSTOMER_AUDIO_BASE64:");
                 if (isCustomerAudio) {
-                  // Play actual customer voice audio chunk
+                  // Play actual customer voice chunk immediately
                   const audioUri = m.transcriptText.slice("CUSTOMER_AUDIO_BASE64:".length);
-                  agentAudioQueueRef.current.push(audioUri);
-                  drainAgentAudioQueue();
-                } else {
-                  // Fallback: synthesize customer text as speech
+                  playLiveCustomerAudioChunk(audioUri);
+                } else if (m.transcriptText && !m.transcriptText.startsWith("AUDIO_BASE64:")) {
+                  // Fallback: only synthesize if real text
                   playCustomerSpeechAudio(m.transcriptText);
                 }
               }
-              // Don't break — process all new messages
             }
           }
         }
@@ -815,7 +790,7 @@ export default function LiveCallNotifier() {
         }
       } catch {}
     },
-    [playCustomerSpeechAudio, drainAgentAudioQueue]
+    [playCustomerSpeechAudio, playLiveCustomerAudioChunk]
   );
 
   // Answer call
@@ -861,11 +836,11 @@ export default function LiveCallNotifier() {
           }
         } catch {}
 
-        // Start message polling at 700ms for near-real-time customer audio relay
+        // Start message polling at 350ms for near-instant customer audio relay
         agentAudioQueueRef.current = [];
         isAgentPlayingAudioRef.current = false;
         pollMessages(callId);
-        messagesPollRef.current = setInterval(() => pollMessages(callId), 700);
+        messagesPollRef.current = setInterval(() => pollMessages(callId), 350);
 
         // Start microphone capturing and WebRTC peer connection (WhatsApp/IMO style)
         const stream = await startRealVoiceStream();
@@ -920,9 +895,25 @@ export default function LiveCallNotifier() {
 
     if (durationTimerRef.current) clearInterval(durationTimerRef.current);
     if (messagesPollRef.current) clearInterval(messagesPollRef.current);
+    
+    // IMMEDIATELY KILL ALL AUDIO AND CLEAR ALL QUEUES
+    agentAudioQueueRef.current = [];
+    isAgentPlayingAudioRef.current = false;
+
     if (currentCustomerAudioRef.current) {
-      currentCustomerAudioRef.current.pause();
+      try {
+        currentCustomerAudioRef.current.pause();
+        currentCustomerAudioRef.current.currentTime = 0;
+        currentCustomerAudioRef.current.src = "";
+      } catch {}
       currentCustomerAudioRef.current = null;
+    }
+    if (remoteAudioRef.current) {
+      try {
+        remoteAudioRef.current.pause();
+        remoteAudioRef.current.srcObject = null;
+      } catch {}
+      remoteAudioRef.current = null;
     }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -935,9 +926,8 @@ export default function LiveCallNotifier() {
     playedCustomerMsgIdsRef.current.clear();
   }
   useEffect(() => {
-    drainAgentAudioQueueRef.current = drainAgentAudioQueue;
     handleEndActiveCallRef.current = handleEndActiveCall;
-  }, [drainAgentAudioQueue, handleEndActiveCall]);
+  }, [handleEndActiveCall]);
 
   const formatTimer = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -1071,6 +1061,8 @@ export default function LiveCallNotifier() {
                       </div>
                       {msg.transcriptText.startsWith("AUDIO_BASE64:")
                         ? "🎙️ (আপনার ভয়েস অডিও কাস্টমারকে শোনানো হয়েছে)"
+                        : msg.transcriptText.startsWith("CUSTOMER_AUDIO_BASE64:")
+                        ? "🎙️ (গ্রাহকের ভয়েস অডিও শোনানো হচ্ছে)"
                         : msg.transcriptText}
                     </div>
                   )}
