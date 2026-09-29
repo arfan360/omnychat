@@ -5,7 +5,7 @@ import { workspaces } from "@/db/schema.core";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { aiCalls, aiCallMessages } from "@/db/schema.voice";
 import { aiAgents, knowledgeItems, aiBusinessRules } from "@/db/schema.ai";
-import { and, asc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { completeForWorkspace } from "@/lib/ai/provider";
 import { cleanVoiceText } from "@/lib/ai/text-cleaner";
 import { z } from "zod";
@@ -65,12 +65,14 @@ export async function POST(request: NextRequest) {
     .select({ ruleText: aiBusinessRules.ruleText })
     .from(aiBusinessRules)
     .where(and(eq(aiBusinessRules.workspaceId, workspaceId), eq(aiBusinessRules.isActive, true)));
-  const history = await db
+  const recentHistory = await db
     .select({ speaker: aiCallMessages.speaker, transcriptText: aiCallMessages.transcriptText })
     .from(aiCallMessages)
     .where(eq(aiCallMessages.callId, callId))
-    .orderBy(asc(aiCallMessages.createdAt))
+    .orderBy(desc(aiCallMessages.createdAt))
     .limit(20);
+  const history = recentHistory.reverse();
+  while (history.length > 1 && history[0].speaker !== "customer") history.shift();
 
   const [ws] = await db
     .select({ name: workspaces.name })
@@ -110,6 +112,7 @@ export async function POST(request: NextRequest) {
         content: cleanVoiceText(h.transcriptText),
       })),
       maxTokens: 800,
+      timeoutMs: 20000,
     });
     replyText = cleanVoiceText(result.text);
   } catch (err) {

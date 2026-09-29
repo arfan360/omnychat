@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { aiCalls, aiCallMessages } from "@/db/schema.voice";
 import { aiAgents } from "@/db/schema.ai";
 import { workspaces } from "@/db/schema.core";
-import { eq, and } from "drizzle-orm";
+import { eq, and, notInArray } from "drizzle-orm";
 import { z } from "zod";
 
 const InboundCompleteSchema = z.object({
@@ -106,7 +106,13 @@ export async function PATCH(request: NextRequest) {
       status,
       endedAt: new Date(),
     })
-    .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, authDevice.workspaceId)));
+    .where(
+      and(
+        eq(aiCalls.id, callId),
+        eq(aiCalls.workspaceId, authDevice.workspaceId),
+        notInArray(aiCalls.status, ["completed", "failed", "missed"])
+      )
+    );
 
   return NextResponse.json({ ok: true });
 }

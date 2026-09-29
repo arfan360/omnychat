@@ -3,9 +3,10 @@ import { db } from "@/db";
 import { workspaces } from "@/db/schema.core";
 import { aiCalls, aiCallMessages } from "@/db/schema.voice";
 import { aiAgents, knowledgeItems, aiBusinessRules } from "@/db/schema.ai";
-import { and, asc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { completeForWorkspace } from "@/lib/ai/provider";
 import { cleanVoiceText } from "@/lib/ai/text-cleaner";
+import { throttle } from "@/lib/rate-limit";
 import { z } from "zod";
 
 const WidgetTurnSchema = z.object({
@@ -26,6 +27,12 @@ export async function POST(req: NextRequest) {
   }
 
   const { callId, workspaceId, transcript } = parsed.data;
+
+  // Unauthenticated AI proxy: without this, any caller holding a workspaceId
+  // could drain that tenant's model quota. 60/min is far above a real voice
+  // conversation (one turn every ~3s) while capping scripted abuse.
+  const throttled = throttle(req, "widget:turn", 60, 60_000, workspaceId);
+  if (throttled) return throttled;
 
   // 1. Verify call exists and is in active state for this workspace
   const [call] = await db
@@ -63,19 +70,32 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Automatic Human Transfer Intent Detection
+  // Automatic Human Transfer Intent Detection.
+  // A bare role noun ("মানুষ", "agent", "অফিসার") is NOT an intent to transfer —
+  // "আমি একজন মানুষ হিসেবে জানতে চাই" must keep the customer in the AI loop.
+  // Explicit transfer vocabulary always transfers; role nouns only transfer when
+  // paired with a request to actually talk to that person.
   const lowerTranscript = transcript.toLowerCase();
+  const EXPLICIT_TRANSFER = ["ট্রান্সফার", "ট্রান্সফার", "transfer", "হিউম্যান", "human"];
+  const HUMAN_ROLE = ["মানুষ", "প্রতিনিধি", "ম্যানেজার", "অফিসার", "agent", "বাস্তব ব্যক্তি"];
+  const WANTS_TO_TALK = [
+    "কথা বলতে",
+    "কথা বলা",
+    "কথা দিতে",
+    "দেখা করতে",
+    "দেখা করা",
+    "আলোচনা করতে",
+    "সরাসরি কথা",
+    "লাইভে কথা",
+    "জানাতে চাই",
+    "ডাকবেন",
+    "ডাকুন",
+    "দেবেন",
+  ];
   const isAskingForHuman =
-    lowerTranscript.includes("ট্রান্সফার") ||
-    lowerTranscript.includes("ট্রানস্ফার") ||
-    lowerTranscript.includes("মানুষ") ||
-    lowerTranscript.includes("হিউম্যান") ||
-    lowerTranscript.includes("প্রতিনিধি") ||
-    lowerTranscript.includes("human") ||
-    lowerTranscript.includes("transfer") ||
-    lowerTranscript.includes("agent") ||
-    lowerTranscript.includes("ম্যানেজার") ||
-    lowerTranscript.includes("অফিসার");
+    EXPLICIT_TRANSFER.some((k) => lowerTranscript.includes(k)) ||
+    (HUMAN_ROLE.some((r) => lowerTranscript.includes(r)) &&
+      WANTS_TO_TALK.some((w) => lowerTranscript.includes(w)));
 
   if (isAskingForHuman) {
     const transferReply = "জি অবশ্যই ভাইয়া, আমি এখনই কলটি আমাদের প্রতিনিধির কাছে ট্রান্সফার করছি। অনুগ্রহ করে একটু লাইনে থাকুন...";
@@ -113,12 +133,19 @@ export async function POST(req: NextRequest) {
     .from(aiBusinessRules)
     .where(and(eq(aiBusinessRules.workspaceId, workspaceId), eq(aiBusinessRules.isActive, true)));
 
-  const history = await db
+  // Conversation window: the 20 MOST RECENT messages, replayed oldest-first.
+  // (ORDER BY createdAt ASC + LIMIT 20 returned the first 20 rows forever, so
+  //  from ~turn 10 the model silently lost every later message.)
+  const recentHistory = await db
     .select({ speaker: aiCallMessages.speaker, transcriptText: aiCallMessages.transcriptText })
     .from(aiCallMessages)
     .where(eq(aiCallMessages.callId, callId))
-    .orderBy(asc(aiCallMessages.createdAt))
+    .orderBy(desc(aiCallMessages.createdAt))
     .limit(20);
+  const history = recentHistory.reverse();
+  // Providers reject a transcript that opens with an assistant/system turn, so
+  // trim leading non-customer rows after the window has been taken.
+  while (history.length > 1 && history[0].speaker !== "customer") history.shift();
 
   const [ws] = await db
     .select({ name: workspaces.name })
@@ -161,6 +188,9 @@ export async function POST(req: NextRequest) {
         content: cleanVoiceText(h.transcriptText),
       })),
       maxTokens: 500,
+      // Voice is a synchronous conversation: dead air longer than this reads to
+      // the customer as "the AI stopped answering". Caps primary + all fallbacks.
+      timeoutMs: 20000,
     });
     replyText = cleanVoiceText(result.text);
   } catch (err) {

@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 
 export default function SignupPage() {
   const router = useRouter();
@@ -53,6 +54,14 @@ export default function SignupPage() {
           className="w-full rounded-lg bg-neutral-900 text-white text-sm font-medium py-2.5 disabled:opacity-50">
           {loading ? "Creating…" : "Create workspace"}
         </button>
+        <div className="text-center pt-2">
+          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            Already have an account?{" "}
+            <Link href="/login" className="text-neutral-900 dark:text-neutral-100 font-semibold hover:underline">
+              Sign in
+            </Link>
+          </p>
+        </div>
       </form>
     </div>
   );

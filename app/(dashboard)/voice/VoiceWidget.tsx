@@ -104,6 +104,7 @@ export default function VoiceWidget() {
 
   const callIdRef = useRef<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const startTimeRef = useRef<number>(0);
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastAiSpokenRef = useRef<string>("");
@@ -150,11 +151,14 @@ export default function VoiceWidget() {
       const contentType = res.headers.get("content-type");
       if (res.ok && contentType && contentType.includes("audio")) {
         const blob = await res.blob();
-        const audio = new Audio(URL.createObjectURL(blob));
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
         audio.onended = () => {
+          try { URL.revokeObjectURL(url); } catch {}
           setTimeout(() => doneCallback(), 150);
         };
         audio.onerror = () => {
+          try { URL.revokeObjectURL(url); } catch {}
           setTimeout(() => doneCallback(), 100);
         };
         await audio.play();
@@ -167,11 +171,14 @@ export default function VoiceWidget() {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
+      activeUtteranceRef.current = utterance;
       utterance.lang = "bn-BD";
       utterance.onend = () => {
+        activeUtteranceRef.current = null;
         setTimeout(() => doneCallback(), 150);
       };
       utterance.onerror = () => {
+        activeUtteranceRef.current = null;
         setTimeout(() => doneCallback(), 100);
       };
       window.speechSynthesis.speak(utterance);

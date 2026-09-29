@@ -3,8 +3,11 @@ import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { aiCalls, aiCallMessages } from "@/db/schema.voice";
-import { eq, and, desc, asc } from "drizzle-orm";
+import { eq, and, desc, asc, notInArray, isNull } from "drizzle-orm";
 import { z } from "zod";
+import { deriveCallPhase, isTerminalStatus, reclaimStaleTransfer } from "@/lib/voice/call-state";
+
+const ENDED_STATUSES = ["completed", "failed", "missed"] as const;
 
 const ActionSchema = z.object({
   callId: z.string().uuid(),
@@ -61,7 +64,7 @@ export async function GET(req: NextRequest) {
   }
 
   // Fetch calls currently waiting for human answer (ringing)
-  const ringingCalls = await db
+  const candidates = await db
     .select({
       id: aiCalls.id,
       startedAt: aiCalls.startedAt,
@@ -78,9 +81,29 @@ export async function GET(req: NextRequest) {
       )
     )
     .orderBy(desc(aiCalls.startedAt))
-    .limit(5);
+    .limit(20);
 
-  return NextResponse.json({ calls: ringingCalls, workspaceId });
+  // A transfer nobody picked up must not keep ringing forever.
+  const ringingCalls: typeof candidates = [];
+  for (const call of candidates) {
+    if (call.transferredTo) {
+      ringingCalls.push(call);
+      continue;
+    }
+    const reverted = await reclaimStaleTransfer(call.id, workspaceId);
+    if (!reverted) {
+      ringingCalls.push(call);
+    }
+    if (ringingCalls.length >= 5) break;
+  }
+
+  return NextResponse.json({
+    calls: ringingCalls.slice(0, 5).map((call) => ({
+      ...call,
+      phase: deriveCallPhase(call.status, call.transferredTo),
+    })),
+    workspaceId,
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -149,6 +172,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Text or audio required to speak" }, { status: 400 });
     }
 
+    // Never append audio/text to a call that has already ended.
+    const [liveCall] = await db
+      .select({ status: aiCalls.status })
+      .from(aiCalls)
+      .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, workspaceId)))
+      .limit(1);
+
+    if (!liveCall) {
+      return NextResponse.json({ error: "Call not found" }, { status: 404 });
+    }
+    if (isTerminalStatus(liveCall.status)) {
+      return NextResponse.json({ error: "Call has already ended" }, { status: 410 });
+    }
+
     const [msg] = await db
       .insert(aiCallMessages)
       .values({
@@ -163,13 +200,24 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "end") {
-    await db
+    const [ended] = await db
       .update(aiCalls)
       .set({
         status: "completed",
         endedAt: new Date(),
       })
-      .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, workspaceId)));
+      .where(
+        and(
+          eq(aiCalls.id, callId),
+          eq(aiCalls.workspaceId, workspaceId),
+          notInArray(aiCalls.status, [...ENDED_STATUSES])
+        )
+      )
+      .returning({ id: aiCalls.id });
+
+    if (!ended) {
+      return NextResponse.json({ success: true, ended: true, alreadyEnded: true });
+    }
 
     await db.insert(aiCallMessages).values({
       callId,
@@ -192,7 +240,8 @@ export async function POST(req: NextRequest) {
         and(
           eq(aiCalls.id, callId),
           eq(aiCalls.workspaceId, workspaceId),
-          eq(aiCalls.status, "transferring")
+          eq(aiCalls.status, "transferring"),
+          isNull(aiCalls.transferredTo)
         )
       );
 
@@ -200,7 +249,7 @@ export async function POST(req: NextRequest) {
       callId,
       workspaceId,
       speaker: "system",
-      transcriptText: "প্রতিনিধি ব্যস্ত থাকায় এআই সহকারী পুনরায় কথোপকথন চালাচ্ছে।",
+      transcriptText: "প্রতিনিধি ব্যস্ত থাকায় এআই সহকারী পুনরায় কথোপকথন চালাচ্ছে।",
     });
 
     return NextResponse.json({ declined: true });

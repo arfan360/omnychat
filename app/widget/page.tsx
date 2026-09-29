@@ -265,6 +265,14 @@ export default function WidgetPage({
   const lastAiSpokenTextRef = useRef<string>("");
   // Mutex: prevent multiple simultaneous listenNextTurn() invocations that cause rapid looping
   const isListeningRef = useRef<boolean>(false);
+  // Re-entrancy guard so a double-tap on the call button cannot create two call sessions
+  const isStartingCallRef = useRef<boolean>(false);
+  // Turn in-flight guard: prevents onend from restarting recognizer while AI response is being fetched
+  const isTurnInFlightRef = useRef<boolean>(false);
+  // Persistent reference for SpeechSynthesisUtterance to prevent Chromium V8 garbage collection mid-speech
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  // Fresh call duration (state can be stale inside event-handler closures)
+  const callDurationValueRef = useRef<number>(0);
 
   // WebRTC Customer P2P Call Refs
   const webrtcPcRef = useRef<RTCPeerConnection | null>(null);
@@ -384,11 +392,52 @@ export default function WidgetPage({
   };
 
   // ─── Voice Speech Synthesis Playback ─────────────────────────────────────
+  /**
+   * Immediately silence any AI audio (server TTS <audio> or browser speechSynthesis).
+   * Used when a human representative takes over and whenever the call ends, so the
+   * AI can never keep talking over a live human session.
+   */
+  const stopAiAudio = useCallback(() => {
+    if (currentAudioRef.current) {
+      try {
+        currentAudioRef.current.pause();
+        currentAudioRef.current.currentTime = 0;
+        currentAudioRef.current.src = "";
+      } catch {}
+      currentAudioRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+    setIsAiSpeaking(false);
+    isAiSpeakingRef.current = false;
+    lastAiSpokenTextRef.current = "";
+  }, []);
+
   const playSpeechAudio = useCallback(async (text: string, onEnd?: () => void) => {
     const cleanText = text.replace(/[*#`_]/g, "").trim();
     if (!cleanText) {
       onEnd?.();
       return;
+    }
+
+    // AI must never speak once a human representative is on the line, nor after
+    // the call ended. (Transferring is allowed — the hold notice is AI speech.)
+    if (callStatusRef.current === "agent_connected" || callStatusRef.current === "ended") {
+      onEnd?.();
+      return;
+    }
+
+    // Silences the previous turn first so two AI utterances can never overlap
+    // (e.g. greeting still playing when the customer taps "talk to a person").
+    if (currentAudioRef.current) {
+      try {
+        currentAudioRef.current.pause();
+        currentAudioRef.current.src = "";
+      } catch {}
+      currentAudioRef.current = null;
     }
 
     lastAiSpokenTextRef.current = cleanText;
@@ -397,6 +446,10 @@ export default function WidgetPage({
     try {
       speechRecognitionRef.current?.abort?.();
       speechRecognitionRef.current = null;
+      // The aborted recognizer's own onend would normally release this mutex,
+      // but we just dropped the reference to it — release it here or the mic
+      // can never be re-armed after this turn.
+      isListeningRef.current = false;
     } catch {}
 
     setIsAiSpeaking(true);
@@ -404,11 +457,47 @@ export default function WidgetPage({
     setIsCustomerSpeaking(false);
     isCustomerSpeakingRef.current = false;
 
+    // ── Completion watchdog ────────────────────────────────────────────────
+    // Every completion signal below (audio.onended, audio.onerror,
+    // utterance.onend, utterance.onerror) is delivered purely by the browser.
+    // If one is never delivered — a dropped blob, a stalled TTS response, a
+    // speechSynthesis engine that never calls back — isAiSpeakingRef stays
+    // true forever and listenNextTurn() refuses to listen again, so the
+    // customer hears permanent silence for the rest of the call.
+    // This watchdog is the single guaranteed path back to a live microphone.
+    let finished = false;
+    const estimatedPlaybackMs = Math.min(45000, 4000 + cleanText.length * 75);
+    const finish = (delay: number) => {
+      if (finished) return;
+      finished = true;
+      setTimeout(() => {
+        setIsAiSpeaking(false);
+        isAiSpeakingRef.current = false;
+        setTimeout(() => {
+          lastAiSpokenTextRef.current = "";
+        }, 3000);
+        onEnd?.();
+      }, delay);
+    };
+    setTimeout(() => {
+      if (finished) return;
+      console.warn("playSpeechAudio watchdog fired — forcing mic re-arm");
+      try {
+        currentAudioRef.current?.pause();
+        currentAudioRef.current = null;
+        window.speechSynthesis?.cancel?.();
+      } catch {}
+      finish(0);
+    }, 10000 + estimatedPlaybackMs);
+
     try {
       const res = await fetch("/api/voice/synthesize", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: cleanText, workspaceId }),
+        // The server enforces its own 10s deadline; this is the belt-and-braces
+        // copy for the case where the socket itself never returns.
+        signal: AbortSignal.timeout(15000),
       });
 
       const contentType = res.headers.get("content-type");
@@ -419,24 +508,13 @@ export default function WidgetPage({
         currentAudioRef.current = audio;
 
         audio.onended = () => {
+          try { URL.revokeObjectURL(url); } catch {}
           // Ultra-fast acoustic grace period (150ms) for instant mic activation
-          setTimeout(() => {
-            setIsAiSpeaking(false);
-            isAiSpeakingRef.current = false;
-            // Clear echo guard after AI finishes — prevents old AI text from blocking new customer speech
-            setTimeout(() => {
-              lastAiSpokenTextRef.current = "";
-            }, 3000);
-            onEnd?.();
-          }, 150);
+          finish(150);
         };
         audio.onerror = () => {
-          setTimeout(() => {
-            setIsAiSpeaking(false);
-            isAiSpeakingRef.current = false;
-            lastAiSpokenTextRef.current = "";
-            onEnd?.();
-          }, 100);
+          try { URL.revokeObjectURL(url); } catch {}
+          finish(100);
         };
 
         await audio.play();
@@ -450,28 +528,19 @@ export default function WidgetPage({
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(cleanText);
+      activeUtteranceRef.current = utterance;
       utterance.lang = "bn-BD";
       utterance.onend = () => {
-        setTimeout(() => {
-          setIsAiSpeaking(false);
-          isAiSpeakingRef.current = false;
-          onEnd?.();
-        }, 150);
+        activeUtteranceRef.current = null;
+        finish(150);
       };
       utterance.onerror = () => {
-        setTimeout(() => {
-          setIsAiSpeaking(false);
-          isAiSpeakingRef.current = false;
-          onEnd?.();
-        }, 100);
+        activeUtteranceRef.current = null;
+        finish(100);
       };
       window.speechSynthesis.speak(utterance);
     } else {
-      setTimeout(() => {
-        setIsAiSpeaking(false);
-        isAiSpeakingRef.current = false;
-        onEnd?.();
-      }, 150);
+      finish(150);
     }
   }, [workspaceId]);
 
@@ -499,9 +568,14 @@ export default function WidgetPage({
     // Mark as listening BEFORE creating recognizer to prevent re-entry
     isListeningRef.current = true;
 
-    // Clean up any stale previous recognizer instance
+    // Clean up any stale previous recognizer instance. Detach the reference
+    // first: otherwise its onend can fire after the new instance is installed
+    // and release the mutex we just took, or fire before installation and
+    // release it anyway — either way two recognizers end up running at once.
+    const staleRecognizer = speechRecognitionRef.current;
+    speechRecognitionRef.current = null;
     try {
-      speechRecognitionRef.current?.stop();
+      staleRecognizer?.stop();
     } catch {}
 
     try {
@@ -510,7 +584,18 @@ export default function WidgetPage({
       recognizer.continuous = false;
       recognizer.interimResults = false;
 
+      // A fresh recognizer is created every turn, so a *previous* instance can
+      // still be draining its async callbacks. Those callbacks must never
+      // release the mutex or re-arm the loop owned by the current instance —
+      // doing so starts a second recognizer (or kills the active one), which
+      // is what produced duplicate/lost turns.
+      const isCurrentInstance = () => speechRecognitionRef.current === recognizer;
+
       recognizer.onstart = () => {
+        if (!isCurrentInstance()) {
+          try { recognizer.abort?.(); } catch {}
+          return;
+        }
         if (!isCallActiveRef.current || callStatusRef.current !== "active") {
           isListeningRef.current = false;
           try { recognizer.abort?.(); } catch {}
@@ -528,13 +613,15 @@ export default function WidgetPage({
       };
 
       recognizer.onend = () => {
+        if (!isCurrentInstance()) return;
         isListeningRef.current = false;  // Release mutex so next turn can start
         setIsCustomerSpeaking(false);
         isCustomerSpeakingRef.current = false;
         if (
           isCallActiveRef.current &&
           callStatusRef.current === "active" &&
-          !isAiSpeakingRef.current
+          !isAiSpeakingRef.current &&
+          !isTurnInFlightRef.current
         ) {
           setTimeout(() => {
             listenNextTurnRef.current();
@@ -543,11 +630,25 @@ export default function WidgetPage({
       };
 
       recognizer.onerror = (evt: { error: string }) => {
+        if (!isCurrentInstance()) return;
         isListeningRef.current = false;  // Release mutex
         setIsCustomerSpeaking(false);
         isCustomerSpeakingRef.current = false;
         // For "aborted" errors, don't restart — it was aborted intentionally
         if (evt?.error === "aborted") return;
+
+        // Permission / hardware problems never fix themselves — retrying every
+        // 500ms would spin forever while the customer hears nothing.
+        const fatalErrors = ["not-allowed", "service-not-allowed", "security-error", "language-not-supported"];
+        if (fatalErrors.includes(evt?.error)) {
+          setTransferMessage(
+            evt.error === "language-not-supported"
+              ? "এই ব্রাউজারে বাংলা ভয়েস সাপোর্ট নেই। কথা বলার পরিবর্টে লিখে পাঠান।"
+              : "মাইক্রোফোনের অনুমতি পাওয়া যায়নি। ব্রাউজার সেটিংস থেকে মাইক অনুমতি দিন।"
+          );
+          return;
+        }
+
         // For no-speech / network errors, retry with longer delay to avoid rapid loop
         if (
           isCallActiveRef.current &&
@@ -561,6 +662,7 @@ export default function WidgetPage({
       };
 
       recognizer.onresult = async (e: SpeechRecognitionEventLike) => {
+        if (!isCurrentInstance()) return;
         // If call has transitioned away from AI mode, discard immediately
         if (!isCallActiveRef.current || callStatusRef.current !== "active") {
           isListeningRef.current = false;
@@ -568,6 +670,8 @@ export default function WidgetPage({
         }
 
         // ANTI-ECHO GUARD LAYER 1: If AI is speaking or audio is still playing, DISCARD immediately!
+        // onend re-arms the loop once the AI finishes (or playSpeechAudio's
+        // watchdog does), so no re-arm is needed here.
         if (isAiSpeakingRef.current || (currentAudioRef.current && !currentAudioRef.current.paused)) {
           isListeningRef.current = false;
           return;
@@ -606,9 +710,23 @@ export default function WidgetPage({
         isCustomerSpeakingRef.current = false;
         isListeningRef.current = false;  // Release mutex — we have a result, backend call will manage next turn
         setCallTranscript((prev) => [...prev, { speaker: "customer", text: transcript }]);
+        isTurnInFlightRef.current = true;
 
         const activeCallId = callIdRef.current;
-        if (!activeCallId) return;
+        if (!activeCallId) {
+          isTurnInFlightRef.current = false;
+          // The very first utterance can land before the create-call request
+          // finishes (callIdRef is only assigned then). Returning here used to
+          // leave isListeningRef=false with nobody re-arming it, so the AI
+          // never answered the opening line. Re-arm and let the next utterance
+          // go through once the call id exists.
+          setTimeout(() => {
+            if (isCallActiveRef.current && callStatusRef.current === "active") {
+              listenNextTurnRef.current();
+            }
+          }, 700);
+          return;
+        }
 
         // Send turn to backend
         try {
@@ -629,6 +747,7 @@ export default function WidgetPage({
             // If backend flagged human transfer requested by caller, speak reply and transfer automatically
             if (data.isHumanTransfer) {
               playSpeechAudio(data.reply, () => {
+                isTurnInFlightRef.current = false;
                 handleTransferToHumanRef.current?.();
               });
               return;
@@ -636,6 +755,7 @@ export default function WidgetPage({
 
             // Play AI response and IMMEDIATELY trigger next turn listening when finished
             playSpeechAudio(data.reply, () => {
+              isTurnInFlightRef.current = false;
               setTimeout(() => {
                 if (isCallActiveRef.current && callStatusRef.current === "active") {
                   listenNextTurnRef.current();
@@ -643,6 +763,7 @@ export default function WidgetPage({
               }, 400);
             });
           } else {
+            isTurnInFlightRef.current = false;
             // Re-arm listening if no reply
             setTimeout(() => {
               if (isCallActiveRef.current && callStatusRef.current === "active") {
@@ -651,6 +772,7 @@ export default function WidgetPage({
             }, 500);
           }
         } catch (err) {
+          isTurnInFlightRef.current = false;
           console.error("Turn processing error:", err);
           setTimeout(() => {
             if (isCallActiveRef.current && callStatusRef.current === "active") {
@@ -676,12 +798,17 @@ export default function WidgetPage({
   // ─── Start Call (WhatsApp Style Call Button) ─────────────────────────────
   const handleStartCall = async () => {
     if (!workspaceId) return;
+    // Re-entrancy guard: a double-tap (or a tap while a call is already live)
+    // must never create a second ai_calls row and a second polling loop.
+    if (isCallActiveRef.current || isStartingCallRef.current) return;
+    isStartingCallRef.current = true;
 
     setIsCallActive(true);
     isCallActiveRef.current = true;
     setCallStatus("connecting");
     callStatusRef.current = "connecting";
     setCallDuration(0);
+    callDurationValueRef.current = 0;
     setCallTranscript([]);
     setTransferMessage(null);
 
@@ -708,17 +835,19 @@ export default function WidgetPage({
         setCallId(data.callId);
         callIdRef.current = data.callId;
         setAgentName(data.agentName || "AI Assistant");
-        setBusinessName(data.businessName || "রহমানিয়া ইনস্টিটিউট");
+        setBusinessName(data.businessName || "রহমানিয়া ইনস্টিটিউট");
         setCallStatus("active");
         callStatusRef.current = "active";
 
         // Start Call Timer
+        if (callDurationRef.current) clearInterval(callDurationRef.current);
         callDurationRef.current = setInterval(() => {
-          setCallDuration((prev) => prev + 1);
+          callDurationValueRef.current += 1;
+          setCallDuration(callDurationValueRef.current);
         }, 1000);
 
         // Speak initial greeting and start multi-turn listening loop
-        const greeting = data.greeting || "আসসালামু আলাইকুম! রহমানিয়া ইনস্টিটিউটে আপনাকে স্বাগতম। কীভাবে সহযোগিতা করতে পারি?";
+        const greeting = data.greeting || "আসসালামু আলাইকুম! রহমানিয়া ইনস্টিটিউটে আপনাকে স্বাগতম। কীভাবে সহযোগিতা করতে পারি?";
         setCallTranscript([{ speaker: "ai", text: greeting }]);
         playSpeechAudio(greeting, () => {
           listenNextTurn();
@@ -726,16 +855,22 @@ export default function WidgetPage({
       } else {
         outgoingRingtoneRef.current?.stop();
         outgoingRingtoneRef.current = null;
-        alert(data.error || "কল শুরু করা যায়নি। আবার চেষ্টা করুন।");
+        alert(data.error || "কল শুরু করা যায়নি। আবার চেষ্টা করুন।");
         setIsCallActive(false);
         isCallActiveRef.current = false;
+        setCallStatus("ended");
+        callStatusRef.current = "ended";
       }
     } catch {
       outgoingRingtoneRef.current?.stop();
       outgoingRingtoneRef.current = null;
-      alert("কল কানেক্ট করতে সমস্যা হয়েছে।");
+      alert("কল কানেক্ট করতে সমস্যা হয়েছে।");
       setIsCallActive(false);
       isCallActiveRef.current = false;
+      setCallStatus("ended");
+      callStatusRef.current = "ended";
+    } finally {
+      isStartingCallRef.current = false;
     }
   };
 
@@ -754,6 +889,43 @@ export default function WidgetPage({
       holdTuneRef.current = null;
     }
   }, []);
+
+  /**
+   * Hands the call back to the AI: stops hold music, tears down every human-mode
+   * stream/poller, silences any leftover AI audio and re-arms the speech loop.
+   * Used when the representative declines, when nobody picks up in time, and
+   * when the transfer request itself fails.
+   */
+  const resumeAiAfterTransfer = useCallback(
+    (notice?: string) => {
+      stopTransferHoldAndMusic();
+      if (callStatusPollRef.current) {
+        clearInterval(callStatusPollRef.current);
+        callStatusPollRef.current = null;
+      }
+      if (agentStreamPollRef.current) {
+        clearInterval(agentStreamPollRef.current);
+        agentStreamPollRef.current = null;
+      }
+      if (customerAudioChunkIntervalRef.current) {
+        clearInterval(customerAudioChunkIntervalRef.current);
+        customerAudioChunkIntervalRef.current = null;
+      }
+      playedHumanMsgIdsRef.current.clear();
+      stopAiAudio();
+
+      setCallStatus("active");
+      callStatusRef.current = "active";
+      if (notice) setTransferMessage(notice);
+
+      setTimeout(() => {
+        if (isCallActiveRef.current && callStatusRef.current === "active") {
+          listenNextTurnRef.current();
+        }
+      }, 300);
+    },
+    [stopAiAudio, stopTransferHoldAndMusic]
+  );
 
   const runTransferHoldCycle = useCallback(() => {
     if (callStatusRef.current !== "transferring" || !isCallActiveRef.current) {
@@ -955,6 +1127,9 @@ export default function WidgetPage({
       }, 150);
     } catch (err) {
       console.warn("WebRTC customer init error:", err);
+      // Silently swallowing this leaves the agent connected but unable to hear
+      // anything — surface it instead of showing a permanent "connecting".
+      setTransferMessage("মাইক্রোফোন অনুমতি পাওয়া যায়নি — প্রতিনিধি আপনার কণ্ঠ শুনতে পারবেন না।");
     }
   }, []);
 
@@ -1015,6 +1190,9 @@ export default function WidgetPage({
 
                 setCallStatus("agent_connected");
                 callStatusRef.current = "agent_connected";
+                // A human is on the line now — cut the AI audio path immediately so an
+                // in-flight server-TTS turn cannot leak into the human session.
+                stopAiAudio();
                 const agentNameStr = statusData.transferredTo || "প্রতিনিধি";
                 setTransferMessage(`✅ প্রতিনিধি (${agentNameStr}) যুক্ত হয়েছেন! সরাসরি কথা বলুন`);
 
@@ -1077,7 +1255,8 @@ export default function WidgetPage({
                     });
                   }
                 } catch {
-                  // Mic access denied
+                  // Mic access denied — the agent would hear nothing, so say so.
+                  setTransferMessage("মাইক্রোফোন অনুমতি পাওয়া যায়নি — প্রতিনিধি আপনার কণ্ঠ শুনতে পারবেন না।");
                 }
 
                 const sendCustomerChunk = () => {
@@ -1206,16 +1385,32 @@ export default function WidgetPage({
                     }
                   } catch {}
                 }, 350);
+              } else if (statusData.isEnded) {
+                // Representative (or system) hung up while we were still ringing.
+                stopTransferHoldAndMusic();
+                if (callStatusPollRef.current) {
+                  clearInterval(callStatusPollRef.current);
+                  callStatusPollRef.current = null;
+                }
+                handleEndCallRef.current();
+              } else if (statusData.status === "active") {
+                // Nobody picked up — declined, or the transfer timed out server-side.
+                // Hand the call back to the AI instead of looping hold music forever.
+                resumeAiAfterTransfer("প্রতিনিধি এখন লাইনে নেই, এআই সহকারী আবার সাহায্য করছে।");
               }
             }
           } catch {}
         }, 1500);
+      } else if (data.status === "completed" || data.status === "failed" || data.status === "missed") {
+        // Server says the call already ended — do not leave the UI "transferring".
+        stopTransferHoldAndMusic();
+        handleEndCallRef.current();
+      } else {
+        // Guard rejected the transition (already accepted elsewhere / not active).
+        resumeAiAfterTransfer("কলটি ট্রান্সফার করা যায়নি। AI সহকারী আবার সাহায্য করছে।");
       }
     } catch {
-      stopTransferHoldAndMusic();
-      setTransferMessage("ট্রান্সফারে সাময়িক সমস্যা। AI পুনরায় সাহায্য করছে।");
-      setCallStatus("active");
-      callStatusRef.current = "active";
+      resumeAiAfterTransfer("ট্রান্সফারে সাময়িক সমস্যা। AI পুনরায় সাহায্য করছে।");
     }
   };
 
@@ -1288,6 +1483,8 @@ export default function WidgetPage({
     // IMMEDIATELY KILL ALL AUDIO AND CLEAR ALL QUEUES
     audioQueueRef.current = [];
     isPlayingAudioRef.current = false;
+    isTurnInFlightRef.current = false;
+    activeUtteranceRef.current = null;
     setIsAiSpeaking(false);
     isAiSpeakingRef.current = false;
 
@@ -1322,7 +1519,7 @@ export default function WidgetPage({
       fetch("/api/widget/call/status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ callId: activeCallId, workspaceId, durationSeconds: callDuration }),
+        body: JSON.stringify({ callId: activeCallId, workspaceId, durationSeconds: callDurationValueRef.current }),
       }).catch(() => {});
     }
 
@@ -1332,7 +1529,32 @@ export default function WidgetPage({
     callStatusRef.current = "ended";
     setCallId(null);
     callIdRef.current = null;
+    callDurationValueRef.current = 0;
   }
+
+  /**
+   * Closing the tab / navigating away must not leave the ai_calls row stuck in
+   * 'active' or 'transferring' forever (no other client would ever clean it up).
+   * sendBeacon survives page unload, unlike fetch().
+   */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const onPageHide = () => {
+      if (!isCallActiveRef.current || !callIdRef.current || !workspaceId) return;
+      try {
+        const payload = JSON.stringify({
+          callId: callIdRef.current,
+          workspaceId,
+          durationSeconds: callDurationValueRef.current,
+        });
+        navigator.sendBeacon("/api/widget/call/status", new Blob([payload], { type: "application/json" }));
+      } catch {}
+    };
+
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, [workspaceId]);
 
   // Toggle voice typing in chat
   const toggleChatMic = () => {

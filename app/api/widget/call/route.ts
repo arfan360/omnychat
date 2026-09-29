@@ -5,6 +5,7 @@ import { aiAgents } from "@/db/schema.ai";
 import { aiCalls, aiCallMessages } from "@/db/schema.voice";
 import { eq, and } from "drizzle-orm";
 import { z } from "zod";
+import { throttle } from "@/lib/rate-limit";
 
 const StartCallSchema = z.object({
   workspaceId: z.string().uuid(),
@@ -23,6 +24,11 @@ export async function POST(req: NextRequest) {
   }
 
   const { workspaceId } = parsed.data;
+
+  // Call creation writes an ai_calls row — throttle it per caller so a script
+  // cannot mint unlimited call rows against a workspace it discovered.
+  const throttled = throttle(req, "widget:call", 10, 60_000, workspaceId);
+  if (throttled) return throttled;
 
   // 1. Verify workspace exists
   const [workspace] = await db

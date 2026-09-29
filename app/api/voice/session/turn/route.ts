@@ -7,7 +7,7 @@ import { workspaces } from "@/db/schema.core";
 import { aiCalls, aiCallMessages, aiCallSchedules } from "@/db/schema.voice";
 import { aiAgents, aiBusinessRules } from "@/db/schema.ai";
 import { connectedApps } from "@/db/schema.connected-apps";
-import { and, asc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { completeForWorkspace, type AiToolSpec } from "@/lib/ai/provider";
 import { searchKnowledgeRAG } from "@/lib/knowledge/rag";
 import { cleanVoiceText } from "@/lib/ai/text-cleaner";
@@ -131,13 +131,18 @@ export async function POST(request: NextRequest) {
     .from(aiBusinessRules)
     .where(and(eq(aiBusinessRules.workspaceId, workspaceId), eq(aiBusinessRules.isActive, true)));
 
-  // Load recent conversation turns for this call
-  const history = await db
+  // Load recent conversation turns for this call (sliding window of 20 most recent messages)
+  const recentMessages = await db
     .select({ speaker: aiCallMessages.speaker, transcriptText: aiCallMessages.transcriptText })
     .from(aiCallMessages)
     .where(eq(aiCallMessages.callId, callId))
-    .orderBy(asc(aiCallMessages.createdAt))
+    .orderBy(desc(aiCallMessages.createdAt))
     .limit(20);
+
+  const history = recentMessages.reverse();
+  while (history.length > 1 && history[0].speaker !== "customer") {
+    history.shift();
+  }
 
   const [ws] = await db
     .select({ name: workspaces.name })
@@ -242,6 +247,7 @@ export async function POST(request: NextRequest) {
       })),
       tools,
       maxTokens: 800,
+      timeoutMs: 20000,
     });
     replyText = cleanVoiceText(result.text);
   } catch (err) {

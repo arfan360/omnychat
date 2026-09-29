@@ -33,6 +33,12 @@ export interface CompletionRequest {
   history: ModelMessage[];
   tools?: AiToolSpec[];
   maxTokens?: number;
+  /**
+   * Hard wall-clock budget for the WHOLE completion (primary model + every
+   * fallback attempt). Live voice turns must never hang for minutes, so they
+   * pass a small budget here. Omit for non-interactive jobs.
+   */
+  timeoutMs?: number;
 }
 
 export interface CompletionResult {
@@ -210,32 +216,51 @@ export function detectProviderFromKey(apiKey: string): ProviderInfo | null {
   return null;
 }
 
-// ─── Runtime key loading ───────────────────────────────────────────────────────
+// ─── Runtime key loading & caching ─────────────────────────────────────────────
+
+interface CachedKey {
+  record: { provider: AiProviderName; apiKey: string; model?: string };
+  expiresAt: number;
+}
+const workspaceKeyCache = new Map<string, CachedKey>();
+
+export function clearWorkspaceKeyCache(workspaceId?: string) {
+  if (workspaceId) workspaceKeyCache.delete(workspaceId);
+  else workspaceKeyCache.clear();
+}
 
 export async function getWorkspaceProviderKey(
   workspaceId: string
 ): Promise<{ provider: AiProviderName; apiKey: string; model?: string } | null> {
-  const [row] = await db
-    .select({
-      provider: aiProviderKeys.provider,
-      encryptedKey: aiProviderKeys.encryptedKey,
-      keyIv: aiProviderKeys.keyIv,
-      keyTag: aiProviderKeys.keyTag,
-      label: aiProviderKeys.label,
-    })
-    .from(aiProviderKeys)
-    .where(and(eq(aiProviderKeys.workspaceId, workspaceId), eq(aiProviderKeys.isActive, true)))
-    .limit(1);
-
-  if (!row) return null;
+  const cached = workspaceKeyCache.get(workspaceId);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.record;
+  }
 
   try {
+    const [row] = await db
+      .select({
+        provider: aiProviderKeys.provider,
+        encryptedKey: aiProviderKeys.encryptedKey,
+        keyIv: aiProviderKeys.keyIv,
+        keyTag: aiProviderKeys.keyTag,
+        label: aiProviderKeys.label,
+      })
+      .from(aiProviderKeys)
+      .where(and(eq(aiProviderKeys.workspaceId, workspaceId), eq(aiProviderKeys.isActive, true)))
+      .limit(1);
+
+    if (!row) return null;
+
     const apiKey = decryptSecret({ ciphertext: row.encryptedKey, iv: row.keyIv, tag: row.keyTag });
     // label stores "provider:model" or just provider name
     const [, model] = row.label.includes(":") ? row.label.split(":") : [null, undefined];
-    return { provider: row.provider as AiProviderName, apiKey, model };
+    const record = { provider: row.provider as AiProviderName, apiKey, model };
+    workspaceKeyCache.set(workspaceId, { record, expiresAt: Date.now() + 60_000 });
+    return record;
   } catch (err) {
-    console.error(`[AI Provider] Decryption failed for workspace ${workspaceId}:`, err);
+    if (cached) return cached.record;
+    console.error(`[AI Provider] Key load failed for workspace ${workspaceId}:`, err);
     return null;
   }
 }
@@ -278,50 +303,137 @@ export async function completeForWorkspace(
       )
     : undefined;
 
+  // In-memory circuit breaker for failing/quota-exhausted models (keyed by provider:model)
+  const failedModelCache = (globalThis as unknown as { _failedModelCache?: Map<string, number> })._failedModelCache || new Map<string, number>();
+  (globalThis as unknown as { _failedModelCache?: Map<string, number> })._failedModelCache = failedModelCache;
+  const isModelCoolingDown = (p: string, m: string) => {
+    const until = failedModelCache.get(`${p}:${m}`);
+    return until ? Date.now() < until : false;
+  };
+  const markModelFailed = (p: string, m: string, cooldownMs = 60_000) => {
+    failedModelCache.set(`${p}:${m}`, Date.now() + cooldownMs);
+  };
+
+  const isVoiceTurn = typeof req.timeoutMs === "number" && req.timeoutMs > 0;
   const modelsToTry: string[] = [];
-  if (modelId) modelsToTry.push(modelId);
   
   if (keyRecord.provider === "google") {
+    const fastVoiceModels = [
+      "gemini-flash-lite-latest",
+      "gemini-3.5-flash-lite",
+    ];
     const googleFallbacks = [
       "gemini-flash-lite-latest",
       "gemini-3.5-flash-lite",
-      "gemini-flash-latest",
-      "gemini-3.8-flash",
-      "gemini-3.5-flash",
-      "gemini-3.7-flash",
-      "gemini-3.6-flash",
+      "gemini-2.5-flash",
     ];
-    for (const fb of googleFallbacks) {
-      if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
+    if (isVoiceTurn) {
+      // Real-time voice calls require sub-2s responses and high RPM to avoid dead air
+      for (const m of fastVoiceModels) {
+        if (!isModelCoolingDown("google", m)) modelsToTry.push(m);
+      }
+      if (modelId && !modelsToTry.includes(modelId) && !isModelCoolingDown("google", modelId)) {
+        modelsToTry.push(modelId);
+      }
+    } else {
+      if (modelId && !isModelCoolingDown("google", modelId)) {
+        modelsToTry.push(modelId);
+      }
+      for (const fb of googleFallbacks) {
+        if (!modelsToTry.includes(fb) && !isModelCoolingDown("google", fb)) {
+          modelsToTry.push(fb);
+        }
+      }
+    }
+    // If all were cooling down, push the primary fast fallback anyway
+    if (modelsToTry.length === 0) {
+      modelsToTry.push("gemini-flash-lite-latest", "gemini-3.5-flash-lite");
     }
   } else if (keyRecord.provider === "openai") {
     const openaiFallbacks = ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"];
+    if (modelId && !isModelCoolingDown("openai", modelId)) modelsToTry.push(modelId);
     for (const fb of openaiFallbacks) {
       if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
     }
   } else if (keyRecord.provider === "groq") {
     const groqFallbacks = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"];
+    if (modelId && !isModelCoolingDown("groq", modelId)) modelsToTry.push(modelId);
     for (const fb of groqFallbacks) {
       if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
     }
   } else if (keyRecord.provider === "anthropic") {
     const anthropicFallbacks = ["claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022", "claude-sonnet-4-6"];
+    if (modelId && !isModelCoolingDown("anthropic", modelId)) modelsToTry.push(modelId);
     for (const fb of anthropicFallbacks) {
       if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
     }
+  } else if (modelId) {
+    modelsToTry.push(modelId);
+  }
+
+  // Sanitize history messages for AI provider compliance (especially Google Gemini):
+  // 1. Must alternate user <-> assistant
+  // 2. Must start with a user message
+  // 3. Must end with a user message (if history is empty or ends on assistant, append invite)
+  const rawHistory = req.history || [];
+  const sanitizedMessages: Array<{ role: "user" | "assistant"; content: string }> = [];
+
+  for (const msg of rawHistory) {
+    let text = "";
+    if (typeof msg.content === "string") {
+      text = msg.content.trim();
+    } else if (Array.isArray(msg.content)) {
+      text = msg.content
+        .map((p) => (typeof p === "string" ? p : (p && typeof p === "object" && "text" in p && typeof (p as { text?: unknown }).text === "string" ? (p as { text: string }).text : "")))
+        .join(" ")
+        .trim();
+    }
+    if (!text) continue;
+    const role = msg.role === "assistant" ? "assistant" : "user";
+    if (sanitizedMessages.length > 0 && sanitizedMessages[sanitizedMessages.length - 1].role === role) {
+      sanitizedMessages[sanitizedMessages.length - 1].content += `\n${text}`;
+    } else {
+      sanitizedMessages.push({ role, content: text });
+    }
+  }
+
+  while (sanitizedMessages.length > 0 && sanitizedMessages[0].role !== "user") {
+    sanitizedMessages.shift();
+  }
+
+  if (sanitizedMessages.length === 0) {
+    sanitizedMessages.push({ role: "user", content: "আসসালামু আলাইকুম" });
+  }
+
+  if (sanitizedMessages[sanitizedMessages.length - 1].role !== "user") {
+    sanitizedMessages.push({ role: "user", content: "দয়া করে বলুন।" });
   }
 
   let lastError: unknown;
+  // Live callers (voice turns) give us a hard budget. The fallback chain can
+  // otherwise burn one round trip per model (quota 429s, 404s, hung sockets)
+  // and take 13-38s per turn, which reads to a customer as "AI stopped
+  // answering". The deadline spans ALL attempts, not just one of them.
+  const deadlineAt = req.timeoutMs ? Date.now() + req.timeoutMs : null;
+  const deadlineSignal = (): AbortSignal | undefined => {
+    if (!deadlineAt) return undefined;
+    const left = deadlineAt - Date.now();
+    if (left <= 0) return undefined;
+    return AbortSignal.timeout(left);
+  };
   for (const currentModelId of modelsToTry) {
+    const abortSignal = deadlineSignal();
+    if (deadlineAt && !abortSignal) break;
     try {
       const model = resolveModel(keyRecord.provider, keyRecord.apiKey, currentModelId);
       const result = await generateText({
         model,
         system: req.systemPrompt,
-        messages: req.history,
+        messages: sanitizedMessages,
         tools,
         maxOutputTokens: req.maxTokens ?? 1500,
         maxRetries: 0,
+        abortSignal,
       });
 
       let replyText = result.text.trim();
@@ -334,9 +446,10 @@ export async function completeForWorkspace(
             system: req.systemPrompt,
             messages: [
               ...req.history,
-              { role: "user", content: "অনুগ্রহ করে কাস্টমারের প্রশ্নের একটি পূর্ণাঙ্গ ও সহায়ক উত্তর দিন।" },
+              { role: "user", content: "অনুগ্রহ করে কাস্টমারের প্রশ্নের একটি পূর্ণাঙ্গ ও সহায়ক উত্তর দিন।" },
             ],
             maxOutputTokens: 1000,
+            abortSignal: deadlineSignal(),
           });
           replyText = followUp.text.trim();
         } catch {
@@ -373,10 +486,22 @@ export async function completeForWorkspace(
         errStr.includes("exceeded your current quota") ||
         errStr.includes("insufficient_quota");
 
-      if (isQuotaOrNotFound && currentModelId !== modelsToTry[modelsToTry.length - 1]) {
-        console.warn(`[AI Provider] ${currentModelId} failed (${errStr.slice(0, 100)}), auto-falling back to next model...`);
-        continue;
+      if (isQuotaOrNotFound) {
+        markModelFailed(keyRecord.provider, currentModelId, 60_000);
+        if (currentModelId !== modelsToTry[modelsToTry.length - 1]) {
+          console.warn(`[AI Provider] ${currentModelId} failed (${errStr.slice(0, 100)}), auto-falling back to next model...`);
+          continue;
+        }
       }
+
+      // Deadline hit (or transport abort): more models would only widen the
+      // dead-air window, so stop and fall through to the polite standby reply.
+      const isAbort =
+        (errRecord?.name as string | undefined) === "AbortError" ||
+        (errRecord?.name as string | undefined) === "TimeoutError" ||
+        errStr.includes("abort") ||
+        errStr.includes("timed out");
+      if (isAbort || (deadlineAt && Date.now() >= deadlineAt)) break;
     }
   }
 
@@ -385,11 +510,12 @@ export async function completeForWorkspace(
   const systemOpenAiKey = process.env.OPENAI_API_KEY;
   const systemGroqKey = process.env.GROQ_API_KEY;
 
-  if (systemGeminiKey || systemOpenAiKey || systemGroqKey) {
+  const systemFallbackSignal = deadlineAt && Date.now() < deadlineAt ? deadlineSignal() : undefined;
+  if ((systemGeminiKey || systemOpenAiKey || systemGroqKey) && (!deadlineAt || systemFallbackSignal)) {
     try {
       const fallbackProvider: AiProviderName = systemGeminiKey ? "google" : systemOpenAiKey ? "openai" : "groq";
       const fallbackKey = systemGeminiKey || systemOpenAiKey || systemGroqKey || "";
-      const fallbackModel = systemGeminiKey ? "gemini-2.5-flash" : systemOpenAiKey ? "gpt-4o-mini" : "llama-3.3-70b-versatile";
+      const fallbackModel = systemGeminiKey ? "gemini-flash-lite-latest" : systemOpenAiKey ? "gpt-4o-mini" : "llama-3.3-70b-versatile";
       
       const model = resolveModel(fallbackProvider, fallbackKey, fallbackModel);
       const result = await generateText({
@@ -398,6 +524,8 @@ export async function completeForWorkspace(
         messages: req.history,
         tools,
         maxOutputTokens: req.maxTokens ?? 1500,
+        maxRetries: 0,
+        abortSignal: systemFallbackSignal,
       });
 
       return {
@@ -413,9 +541,11 @@ export async function completeForWorkspace(
   }
 
   // Graceful Anti-Lockout Response: If all keys/quotas are exhausted, never leave the customer stuck
-  console.error("[AI Provider] All models and keys failed. Returning polite standby shopkeeper response. Last error:", lastError);
+  console.error("[AI Provider] All models and keys failed. Returning polite standby response. Last error:", lastError);
   return {
-    text: "জি ভাইয়া, আপনার মেসেজটি পেয়েছি। এই মুহূর্তে আমাদের সিস্টেমে সামান্য কাজ চলছে। আপনি আপনার প্রশ্ন বা কি পণ্য লাগবে তা লিখে রাখুন, আমাদের টিম খুব দ্রুতই আপনাকে সরাসরি রিপ্লাই দিচ্ছে। অথবা সরাসরি কথা বলতে আমাদের হটলাইন নম্বরে কল করতে পারেন। ধন্যবাদ!",
+    text: req.timeoutMs
+      ? "জি ভাইয়া, কথাটি পরিষ্কার শুনতে পাইনি। দয়া করে আর একবার বলবেন কি?"
+      : "জি ভাইয়া, আপনার মেসেজটি পেয়েছি। এই মুহূর্তে আমাদের সিস্টেমে সামান্য কাজ চলছে। আপনি আপনার প্রশ্ন বা কি পণ্য লাগবে তা লিখে রাখুন, আমাদের টিম খুব দ্রুতই আপনাকে সরাসরি রিপ্লাই দিচ্ছে। অথবা সরাসরি কথা বলতে আমাদের হটলাইন নম্বরে কল করতে পারেন। ধন্যবাদ!",
     toolCalls: [],
   };
 }

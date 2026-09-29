@@ -463,9 +463,22 @@ class OmnichatService : Service() {
                         ?: "আসসালামু আলাইকুম! আমি Omnichat থেকে বলছি।"
 
                     if (phoneNumber.isNotBlank() && jobId.isNotBlank()) {
-                        log("📞 নতুন কল অ্যাসাইন হয়েছে: $phoneNumber")
+                        log("📞 নতুন কল অ্যাসাইন হয়েছে: $phoneNumber")
+                        // Claim the slot BEFORE launching: executeOutboundCall sets
+                        // currentStatus="busy" only after the coroutine starts, so without
+                        // this the next 6s poll could claim a second job and double-dial.
+                        currentStatus = "busy"
                         serviceScope.launch {
-                            executeOutboundCall(jobId, callId, phoneNumber, agentGreeting)
+                            try {
+                                executeOutboundCall(jobId, callId, phoneNumber, agentGreeting)
+                            } catch (t: Throwable) {
+                                // executeOutboundCall resets currentStatus in its own finally, but
+                                // it can throw BEFORE that try block (SIM routing, notification…).
+                                // Without this, one bad job would leave the gateway "busy" forever.
+                                currentStatus = "idle"
+                                log("❌ কল শুরু করা যায়নি: ${t.message}")
+                                reportJobStatus(jobId, callId, "failed", 0, t.message)
+                            }
                         }
                     }
                 }
@@ -635,6 +648,9 @@ class OmnichatService : Service() {
             val dialStartMs = System.currentTimeMillis()
             val maxRingWaitMs = 50_000L // Wait up to 50 seconds for answer
             var firstUtterance: String? = null
+            // Once Telecom has reported a live call state, a later IDLE means the call
+            // actually dropped — stop waiting instead of burning the full 50s window.
+            var sawNonIdleState = false
 
             // Listen strictly for the answer event. We do NOT run speech recognizer on the ringtone!
             while (System.currentTimeMillis() - dialStartMs < maxRingWaitMs && !callEnded && currentStatus == "busy") {
@@ -647,21 +663,34 @@ class OmnichatService : Service() {
 
                 // Fallback for companion mode without default dialer:
                 // We listen for genuine speech only (e.g. "হ্যালো", "কে বলছেন?")
+                val callState = try {
+                    telephonyManager?.callState ?: TelephonyManager.CALL_STATE_IDLE
+                } catch (t: Throwable) {
+                    TelephonyManager.CALL_STATE_IDLE
+                }
+                if (callState != TelephonyManager.CALL_STATE_IDLE) sawNonIdleState = true
+                if (callState == TelephonyManager.CALL_STATE_IDLE && sawNonIdleState) {
+                    log("Call dropped: telephony state returned to IDLE before answer")
+                    break
+                }
+
                 if (!OmnichatInCallService.isServiceBound) {
+                    val elapsed = System.currentTimeMillis() - dialStartMs
+                    // Give at least 5 seconds for cellular modem call setup and dialer tones before listening
+                    if (elapsed < 5000L) {
+                        delay(500)
+                        continue
+                    }
                     val speech = listenForSpeech(timeoutMs = 4_000)
                     if (!speech.isNullOrBlank()) {
-                        firstUtterance = speech
-                        callAnswered = true
-                        log("✅ গ্রাহকের কণ্ঠস্বর শনাক্ত হয়েছে: \"$speech\"")
-                        break
-                    }
-
-                    // If call has been active/dialing for over 15 seconds without disconnection,
-                    // remote party has almost certainly picked up
-                    if (System.currentTimeMillis() - dialStartMs > 15_000L && !callEnded) {
-                        callAnswered = true
-                        log("✅ কল সংযোগ নিশ্চিত হয়েছে (১৫ সেকেন্ড অতিক্রান্ত, AI শুভেচ্ছা বার্তা শুরু করছে)")
-                        break
+                        val clean = speech.trim()
+                        // Filter out common ringback tone acoustic artifacts (e.g. "তু", "beep")
+                        if (clean.length > 2 && !clean.contains("তু") && !clean.contains("beep")) {
+                            firstUtterance = clean
+                            callAnswered = true
+                            log("✅ গ্রাহকের কণ্ঠস্বর শনাক্ত হয়েছে: \"$clean\"")
+                            break
+                        }
                     }
                 } else {
                     delay(400)
@@ -770,7 +799,14 @@ class OmnichatService : Service() {
             } else {
                 // Call was rejected or timed out without answer
                 log("⚠️ কল কানেক্ট হয়নি বা মিসড হয়েছে।")
-                reportJobStatus(jobId, callId, if (callEnded) "missed" else "failed", 0, "Call not answered or declined")
+                val noAnswerReason = if (callEnded) {
+                    "Call not answered or declined"
+                } else if (!OmnichatInCallService.isServiceBound) {
+                    "Answer state could not be observed: make Omnichat the default dialer so the app can read real telecom call state"
+                } else {
+                    "Call not answered"
+                }
+                reportJobStatus(jobId, callId, if (callEnded) "missed" else "failed", 0, noAnswerReason)
             }
 
         } catch (e: Throwable) {
@@ -813,10 +849,24 @@ class OmnichatService : Service() {
         OmnichatInCallService.onIncomingRingingListener = { _, incomingNum ->
             val number = if (incomingNum.isNotBlank()) incomingNum else "গ্রাহক"
             if (currentStatus != "busy" && !isHandlingInboundCall) {
+                // Claim the "busy" slot synchronously: the InCallService hook and this
+                // TelephonyManager hook can both fire for the same ring, so claim it
+                // before the async launch or the second hook starts a duplicate handler.
+                currentStatus = "busy"
                 log("📞 ইনকামিং কল আসছে: $number (InCallService)। এআই রিসিভ করছে...")
                 updateNotification("📞 ইনকামিং কল আসছে: $number")
                 serviceScope.launch {
-                    executeInboundCall(number)
+                    try {
+                        executeInboundCall(number)
+                    } catch (t: Throwable) {
+                        // Without this the coroutine dies silently and the gateway stays
+                        // "busy" forever, permanently refusing every later call.
+                        Log.e(TAG, "Inbound call failed: ${t.message}", t)
+                        currentStatus = "idle"
+                        isHandlingInboundCall = false
+                        updateNotification("Online - ready for calls")
+                        log("Inbound call failed: ${t.message}")
+                    }
                 }
             }
         }
@@ -867,11 +917,25 @@ class OmnichatService : Service() {
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
                 if (currentStatus != "busy" && !isHandlingInboundCall) {
+                    // Claim the "busy" slot synchronously: the InCallService hook and this
+                    // TelephonyManager hook can both fire for the same ring, and
+                    // serviceScope.launch is async, so without this the second hook would
+                    // start a duplicate inbound handler.
+                    currentStatus = "busy"
                     val number = incomingNumber ?: "গ্রাহক"
                     log("📞 ইনকামিং কল আসছে: $number। এআই স্বয়ংক্রিয়ভাবে রিসিভ করার প্রস্তুতি নিচ্ছে...")
                     updateNotification("📞 ইনকামিং কল আসছে: $number")
                     serviceScope.launch {
-                        executeInboundCall(number)
+                        try {
+                            executeInboundCall(number)
+                        } catch (t: Throwable) {
+                            // See the InCallService hook above: always release "busy".
+                            Log.e(TAG, "Inbound call failed: ${t.message}", t)
+                            currentStatus = "idle"
+                            isHandlingInboundCall = false
+                            updateNotification("Online - ready for calls")
+                            log("Inbound call failed: ${t.message}")
+                        }
                     }
                 }
             }
@@ -889,6 +953,7 @@ class OmnichatService : Service() {
         currentStatus = "busy"
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val telephonyManager = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        var speakerWatchdog: Job? = null
 
         // Wait 1.0 second so phone completes initial ring alert
         delay(1000)
@@ -930,6 +995,41 @@ class OmnichatService : Service() {
             } catch (e: Throwable) {
                 Log.w(TAG, "Tier 3 HeadsetHook warning: ${e.message}")
             }
+        }
+
+        // 1b. VERIFY the answer actually happened before the AI says a single word.
+        // Tier 2/3 only *request* an answer (they cannot confirm it), so trusting
+        // them blindly would play the greeting while the phone is still ringing.
+        // For an INBOUND call Telecom really does transition RINGING -> OFFHOOK
+        // (or InCallService -> STATE_ACTIVE) when the remote side picks up, so this
+        // is genuine telephony state, not a timer.
+        var answerVerified = false
+        if (answered) {
+            val verifyDeadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < verifyDeadline) {
+                val inCallActive = OmnichatInCallService.currentCall?.state == Call.STATE_ACTIVE
+                val offHook = telephonyManager?.callState == TelephonyManager.CALL_STATE_OFFHOOK
+                if (inCallActive || offHook) {
+                    answerVerified = true
+                    log("✅ ইনকামিং কল রিসিভ হয়েছে (টেলিকম স্টেট ভেরিফাইড)!")
+                    break
+                }
+                val stillRinging = telephonyManager?.callState == TelephonyManager.CALL_STATE_RINGING
+                if (!stillRinging && !inCallActive && OmnichatInCallService.currentCall == null &&
+                    telephonyManager?.callState == TelephonyManager.CALL_STATE_IDLE
+                ) {
+                    break
+                }
+                delay(200)
+            }
+        }
+
+        if (!answerVerified) {
+            log("⚠️ ইনকামিং কল রিসিভ হয়নি বা ভেরিফাই করা যায়নি — এআই কোনো বার্তা বলবে না।")
+            updateNotification("Online — কলিংয়ের জন্য প্রস্তুত")
+            isHandlingInboundCall = false
+            currentStatus = "idle"
+            return
         }
 
         // 2. Audio routing to in-call and speakerphone
@@ -1052,7 +1152,7 @@ class OmnichatService : Service() {
 
         // Cleanup
         try {
-            speakerWatchdog.cancel()
+            speakerWatchdog?.cancel()
             disableSpeakerphone(audioManager)
             audioManager.mode = AudioManager.MODE_NORMAL
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusRequest != null) {
@@ -1248,6 +1348,9 @@ class OmnichatService : Service() {
 
                     val params = Bundle().apply {
                         putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+                        // Route the fallback TTS onto the voice-call stream so the AI voice is
+                        // mixed into the cellular uplink instead of the media/music stream.
+                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_VOICE_CALL)
                     }
                     tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
                 } catch (e: Throwable) {

@@ -15,12 +15,13 @@ const SignupSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const body = await request.json();
+  const body = await request.json().catch(() => ({}));
   const parsed = SignupSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
-  const { businessName, email, password } = parsed.data;
+  const { businessName, password } = parsed.data;
+  const email = parsed.data.email.toLowerCase().trim();
 
   const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
   if (existing) {

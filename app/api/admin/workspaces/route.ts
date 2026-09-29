@@ -52,24 +52,29 @@ export async function GET(req: NextRequest) {
       .leftJoin(users, eq(workspaceMembers.userId, users.id))
       .orderBy(desc(workspaces.createdAt));
 
-    return Promise.all(stores.map(async (store) => {
-      const [memberCount, channelCount, conversationCount, messageCount, callCount] = await Promise.all([
-        tx.select({ value: count() }).from(workspaceMembers).where(eq(workspaceMembers.workspaceId, store.id)),
-        tx.select({ value: count() }).from(channels).where(eq(channels.workspaceId, store.id)),
-        tx.select({ value: count() }).from(conversations).where(eq(conversations.workspaceId, store.id)),
-        tx.select({ value: count() }).from(messages).where(eq(messages.workspaceId, store.id)),
-        tx.select({ value: count() }).from(aiCalls).where(eq(aiCalls.workspaceId, store.id)),
-      ]);
-      return {
-        ...store,
-        metrics: {
-          members: memberCount[0]?.value ?? 0,
-          channels: channelCount[0]?.value ?? 0,
-          conversations: conversationCount[0]?.value ?? 0,
-          messages: messageCount[0]?.value ?? 0,
-          calls: callCount[0]?.value ?? 0,
-        },
-      };
+    const [memberCounts, channelCounts, conversationCounts, messageCounts, callCounts] = await Promise.all([
+      tx.select({ workspaceId: workspaceMembers.workspaceId, value: count() }).from(workspaceMembers).groupBy(workspaceMembers.workspaceId),
+      tx.select({ workspaceId: channels.workspaceId, value: count() }).from(channels).groupBy(channels.workspaceId),
+      tx.select({ workspaceId: conversations.workspaceId, value: count() }).from(conversations).groupBy(conversations.workspaceId),
+      tx.select({ workspaceId: messages.workspaceId, value: count() }).from(messages).groupBy(messages.workspaceId),
+      tx.select({ workspaceId: aiCalls.workspaceId, value: count() }).from(aiCalls).groupBy(aiCalls.workspaceId),
+    ]);
+
+    const memberMap = new Map(memberCounts.map((m) => [m.workspaceId, m.value]));
+    const channelMap = new Map(channelCounts.map((c) => [c.workspaceId, c.value]));
+    const conversationMap = new Map(conversationCounts.map((c) => [c.workspaceId, c.value]));
+    const messageMap = new Map(messageCounts.map((m) => [m.workspaceId, m.value]));
+    const callMap = new Map(callCounts.map((c) => [c.workspaceId, c.value]));
+
+    return stores.map((store) => ({
+      ...store,
+      metrics: {
+        members: memberMap.get(store.id) ?? 0,
+        channels: channelMap.get(store.id) ?? 0,
+        conversations: conversationMap.get(store.id) ?? 0,
+        messages: messageMap.get(store.id) ?? 0,
+        calls: callMap.get(store.id) ?? 0,
+      },
     }));
   });
 

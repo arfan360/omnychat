@@ -7,6 +7,7 @@ import { aiAgents } from "@/db/schema.ai";
 import { workspaces } from "@/db/schema.core";
 import { eq, and } from "drizzle-orm";
 import { synthesizeSpeech } from "@/lib/voice/cloning";
+import { throttle } from "@/lib/rate-limit";
 
 /**
  * Universal Speech Synthesis Endpoint.
@@ -57,11 +58,21 @@ export async function POST(req: NextRequest) {
   if (!workspaceId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const text = (body.text as string)?.trim();
+
+  // Public widget callers only need a valid workspaceId to reach a paid TTS
+  // engine through this endpoint, so cap it per caller + workspace.
+  const throttled = throttle(req, "voice:synth", 60, 60_000, workspaceId);
+  if (throttled) return throttled;
+
+  let text = (body.text as string)?.trim();
   let voiceId = (body.voiceId as string)?.trim();
 
   if (!text) {
     return NextResponse.json({ error: "Text is required" }, { status: 400 });
+  }
+
+  if (text.length > 1000) {
+    text = text.slice(0, 1000);
   }
 
   // If voiceId not explicitly passed, load agent's configured voiceId for this workspace
@@ -75,7 +86,25 @@ export async function POST(req: NextRequest) {
     voiceId = agent?.voiceId || "";
   }
 
-  const audioBuffer = await synthesizeSpeech({ text, voiceId: voiceId || "default" });
+  // Hard deadline: every provider tier (ElevenLabs / Edge TTS / Google) is
+  // allowed to hang with no timeout of its own, and one such hang was measured
+  // at 5.1 minutes in production. Anything past this hands the request back to
+  // the browser's speechSynthesis so the call never dead-airs.
+  const SYNTHESIS_DEADLINE_MS = 10000;
+  let audioBuffer: Buffer | null = null;
+  try {
+    const pending = synthesizeSpeech({ text, voiceId: voiceId || "default" }).catch((err) => {
+      console.error("[TTS] synthesizeSpeech rejected:", err);
+      return null;
+    });
+    audioBuffer = await Promise.race([
+      pending,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), SYNTHESIS_DEADLINE_MS)),
+    ]);
+  } catch (err) {
+    console.error("[TTS] synthesizeSpeech threw:", err);
+  }
+
   if (audioBuffer) {
     return new NextResponse(new Uint8Array(audioBuffer), {
       headers: {

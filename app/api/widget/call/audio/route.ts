@@ -1,13 +1,14 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { aiCalls, aiCallMessages } from "@/db/schema.voice";
 import { and, eq } from "drizzle-orm";
+import { throttle } from "@/lib/rate-limit";
 import { z } from "zod";
 
 const AudioSchema = z.object({
   callId: z.string().uuid(),
   workspaceId: z.string().uuid(),
-  audioBase64: z.string().min(10),
+  audioBase64: z.string().min(10).max(500_000),
 });
 
 /**
@@ -22,6 +23,9 @@ export async function POST(req: NextRequest) {
   }
 
   const { callId, workspaceId, audioBase64 } = parsed.data;
+
+  const throttled = throttle(req, "widget:audio", 120, 60_000, workspaceId);
+  if (throttled) return throttled;
 
   const [call] = await db
     .select({ id: aiCalls.id, status: aiCalls.status, transferredTo: aiCalls.transferredTo })

@@ -29,7 +29,8 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: "Invalid input" }, { status: 400 });
     }
-    const { email, password } = parsed.data;
+    const { password } = parsed.data;
+    const email = parsed.data.email.toLowerCase().trim();
 
     const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
 
@@ -45,8 +46,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   } catch (err: unknown) {
     console.error("Login route error:", err);
-    const message = err instanceof Error ? err.message : "Internal login server error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: "An error occurred during sign in. Please try again." }, { status: 500 });
   }
 }
 

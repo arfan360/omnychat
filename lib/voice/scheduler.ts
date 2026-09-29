@@ -3,10 +3,13 @@ import {
   aiCallSchedules,
   aiCallingDevices,
   aiCallingSettings,
+  aiCalls,
   scheduleStatusEnum,
 } from "@/db/schema.voice";
-import { and, eq, lte, isNull, desc } from "drizzle-orm";
+import { and, eq, lte, lt, isNull, isNotNull, desc, inArray, notInArray } from "drizzle-orm";
 import crypto from "crypto";
+
+const ENDED_CALL_STATUSES = ["completed", "failed", "missed"] as const;
 
 export type ScheduleStatus = (typeof scheduleStatusEnum.enumValues)[number];
 
@@ -125,6 +128,46 @@ export async function claimNextScheduledJob(params: {
   }
 
   const now = new Date();
+
+  // Reclaim jobs whose device took the lock but died before dialing.
+  // `releaseJobLock` is never called on hard device failure, and status only
+  // leaves 'assigned' once the device reports 'initiating' — without this the
+  // job would stay locked forever and never be retried.
+  const STALE_LOCK_MS = 5 * 60 * 1000;
+  const reclaimed = await db
+    .update(aiCallSchedules)
+    .set({
+      status: "scheduled",
+      executionLock: null,
+      lockedAt: null,
+      errorMessage: "Reclaimed stale execution lock (device never started the call)",
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(aiCallSchedules.workspaceId, params.workspaceId),
+        eq(aiCallSchedules.status, "assigned"),
+        isNotNull(aiCallSchedules.executionLock),
+        lt(aiCallSchedules.lockedAt, new Date(now.getTime() - STALE_LOCK_MS))
+      )
+    )
+    .returning({ id: aiCallSchedules.id, resultCallId: aiCallSchedules.resultCallId });
+
+  // The job row created when the dead device claimed the lock must not be left
+  // as a permanent "connecting" call in the history.
+  const orphanCallIds = reclaimed
+    .map((row) => row.resultCallId)
+    .filter((id): id is string => !!id);
+  if (orphanCallIds.length > 0) {
+    await db
+      .update(aiCalls)
+      .set({
+        status: "failed",
+        endedAt: new Date(),
+        errorMessage: "Device never started the call (stale execution lock reclaimed)",
+      })
+      .where(and(inArray(aiCalls.id, orphanCallIds), notInArray(aiCalls.status, [...ENDED_CALL_STATUSES])));
+  }
 
   // Find candidate scheduled jobs that are due
   const candidates = await db

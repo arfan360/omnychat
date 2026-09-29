@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { aiCalls } from "@/db/schema.voice";
-import { eq, and } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
+import { deriveCallPhase, isTerminalStatus, reclaimStaleTransfer } from "@/lib/voice/call-state";
+
+const ENDED_STATUSES = ["completed", "failed", "missed"] as const;
 
 /**
  * Public Web Voice Call Status API for Visitor Widget.
@@ -15,6 +18,9 @@ export async function GET(req: NextRequest) {
   if (!callId || !workspaceId) {
     return NextResponse.json({ error: "Missing parameters" }, { status: 400 });
   }
+
+  // A transfer nobody picks up must eventually hand the call back to the AI.
+  await reclaimStaleTransfer(callId, workspaceId);
 
   const [call] = await db
     .select({
@@ -33,8 +39,10 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     status: call.status,
+    phase: deriveCallPhase(call.status, call.transferredTo),
     transferredTo: call.transferredTo,
     isAnsweredByAgent: !!call.transferredTo,
+    isEnded: isTerminalStatus(call.status),
     durationSeconds: call.durationSeconds,
   });
 }
@@ -50,14 +58,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Missing parameters" }, { status: 400 });
   }
 
-  await db
+  const [ended] = await db
     .update(aiCalls)
     .set({
       status: "completed",
       endedAt: new Date(),
       durationSeconds: durationSeconds || 0,
     })
-    .where(and(eq(aiCalls.id, callId), eq(aiCalls.workspaceId, workspaceId)));
+    .where(
+      and(
+        eq(aiCalls.id, callId),
+        eq(aiCalls.workspaceId, workspaceId),
+        notInArray(aiCalls.status, [...ENDED_STATUSES])
+      )
+    )
+    .returning({ id: aiCalls.id });
 
-  return NextResponse.json({ success: true });
+  return NextResponse.json({ success: true, alreadyEnded: !ended });
 }

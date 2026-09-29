@@ -25,7 +25,7 @@ export async function proxy(request: NextRequest) {
 
   const isDashboardRoute = [
     "/dashboard", "/inbox", "/agents", "/voice", "/phone-numbers", "/channels",
-    "/connected-apps", "/knowledge", "/analytics", "/approvals", "/activity", "/settings", "/admin",
+    "/connected-apps", "/knowledge", "/analytics", "/approvals", "/activity", "/settings", "/broadcast", "/admin",
   ].some((p) => request.nextUrl.pathname.startsWith(p));
 
   if (!isDashboardRoute) return NextResponse.next();
