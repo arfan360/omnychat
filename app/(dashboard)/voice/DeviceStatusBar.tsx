@@ -29,8 +29,8 @@ export default function DeviceStatusBar({ devices }: Props) {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [serverOrigin, setServerOrigin] = useState<string>("");
-  const [lanUrl, setLanUrl] = useState<string>("http://192.168.1.102:3000");
-  const [selectedUrlType, setSelectedUrlType] = useState<"lan" | "origin">("lan");
+  const [lanUrl, setLanUrl] = useState<string>("http://localhost:3000");
+  const [selectedUrlType, setSelectedUrlType] = useState<"lan" | "origin">("origin");
   const router = useRouter();
 
   const handleDeleteDevice = async (deviceId: string, name: string) => {
@@ -57,9 +57,10 @@ export default function DeviceStatusBar({ devices }: Props) {
       const origin = window.location.origin;
       setServerOrigin(origin);
       if (origin.includes("localhost") || origin.includes("127.0.0.1")) {
-        setLanUrl("http://192.168.1.102:3000");
+        setLanUrl(origin);
         setSelectedUrlType("lan");
       } else {
+        setLanUrl(origin);
         setSelectedUrlType("origin");
       }
     }, 0);

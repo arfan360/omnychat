@@ -4,7 +4,7 @@ import { resolveWorkspaceByExternalChannelId } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { contacts, conversations, messages } from "@/db/schema.channels";
 import { aiAgents, knowledgeItems } from "@/db/schema.ai";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { enqueueMessageProcessing } from "@/lib/queue/events";
 
 /** Meta's one-time GET verification handshake when registering the webhook URL. */
@@ -79,17 +79,17 @@ export async function POST(request: NextRequest) {
                 and(
                   eq(conversations.workspaceId, channel.workspaceId),
                   eq(conversations.channelId, channel.id),
-                  eq(conversations.contactId, echoContact.id),
-                  eq(conversations.status, "open")
+                  eq(conversations.contactId, echoContact.id)
                 )
               )
+              .orderBy(desc(conversations.lastMessageAt))
               .limit(1);
             if (echoConv) {
               const nextMode = echoConv.mode === "ai" ? "human" : "ai";
               await db
                 .update(conversations)
                 .set({ mode: nextMode })
-                .where(eq(conversations.id, echoConv.id));
+                .where(and(eq(conversations.id, echoConv.id), eq(conversations.workspaceId, channel.workspaceId)));
             }
           }
         }
@@ -131,6 +131,16 @@ export async function POST(request: NextRequest) {
 
       if (!senderPsid || (!text && attachments.length === 0)) continue;
 
+      const extMsgId: string | null = messagingEvent.message?.mid ?? null;
+      if (extMsgId) {
+        const [dup] = await db
+          .select({ id: messages.id })
+          .from(messages)
+          .where(and(eq(messages.workspaceId, channel.workspaceId), eq(messages.externalMessageId, extMsgId)))
+          .limit(1);
+        if (dup) continue;
+      }
+
       const [contact] = await db
         .insert(contacts)
         .values({ workspaceId: channel.workspaceId, channelId: channel.id, externalContactId: senderPsid })
@@ -142,17 +152,18 @@ export async function POST(request: NextRequest) {
 
       if (!contact) continue;
 
+      // Find latest conversation for this contact; auto-reopen if resolved
       const [existing] = await db
-        .select({ id: conversations.id, mode: conversations.mode })
+        .select({ id: conversations.id, mode: conversations.mode, status: conversations.status })
         .from(conversations)
         .where(
           and(
             eq(conversations.workspaceId, channel.workspaceId),
             eq(conversations.channelId, channel.id),
-            eq(conversations.contactId, contact.id),
-            eq(conversations.status, "open")
+            eq(conversations.contactId, contact.id)
           )
         )
+        .orderBy(desc(conversations.lastMessageAt))
         .limit(1);
 
       let conversationId = existing?.id;
@@ -165,6 +176,11 @@ export async function POST(request: NextRequest) {
           .returning({ id: conversations.id, mode: conversations.mode });
         conversationId = created?.id;
         mode = created?.mode ?? "ai";
+      } else if (existing?.status === "resolved") {
+        await db
+          .update(conversations)
+          .set({ status: "open", snoozeUntil: null })
+          .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, channel.workspaceId)));
       }
       if (!conversationId) continue;
 
@@ -174,10 +190,13 @@ export async function POST(request: NextRequest) {
         senderType: "customer",
         content: text,
         attachments,
-        externalMessageId: messagingEvent.message?.mid ?? null,
+        externalMessageId: extMsgId,
       });
 
-      await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
+      await db
+        .update(conversations)
+        .set({ lastMessageAt: new Date() })
+        .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, channel.workspaceId)));
 
       if (!channel.aiReplyEnabled || mode === "human" || mode === "paused") continue;
 

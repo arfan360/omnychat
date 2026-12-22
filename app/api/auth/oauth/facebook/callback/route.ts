@@ -3,6 +3,8 @@ import { db } from "@/db";
 import { channels } from "@/db/schema.channels";
 import { encryptSecret } from "@/lib/security/encryption";
 import { verifyOAuthState, exchangeMetaCodeForAccounts } from "@/lib/meta/oauth";
+import { getSession } from "@/lib/auth/session";
+import { requireWorkspaceRole } from "@/lib/auth/tenant";
 
 export async function GET(request: NextRequest) {
   const url = new URL(request.url);
@@ -29,6 +31,21 @@ export async function GET(request: NextRequest) {
   if (!oauthState) {
     baseUrl.searchParams.set("oauth", "error");
     baseUrl.searchParams.set("message", "Invalid or expired OAuth state token.");
+    return NextResponse.redirect(baseUrl);
+  }
+
+  // Bind callback to the currently authenticated owner/admin session (prevents OAuth Login CSRF)
+  const session = await getSession();
+  if (!session || session.userId !== oauthState.userId) {
+    baseUrl.searchParams.set("oauth", "error");
+    baseUrl.searchParams.set("message", "Session mismatch. Please log in again and retry connecting Facebook.");
+    return NextResponse.redirect(baseUrl);
+  }
+  try {
+    await requireWorkspaceRole(session.userId, oauthState.workspaceId, ["owner", "admin"]);
+  } catch {
+    baseUrl.searchParams.set("oauth", "error");
+    baseUrl.searchParams.set("message", "You must be an owner or admin of this workspace to connect channels.");
     return NextResponse.redirect(baseUrl);
   }
 

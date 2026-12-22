@@ -1,9 +1,12 @@
 import { db } from "@/db";
 import { workspaces } from "@/db/schema.core";
 import { aiAgents, aiBusinessRules, knowledgeItems } from "@/db/schema.ai";
-import { messages, conversations } from "@/db/schema.channels";
+import { messages, conversations, contacts } from "@/db/schema.channels";
 import { connectedApps } from "@/db/schema.connected-apps";
-import { and, desc, eq } from "drizzle-orm";
+import { unansweredQuestions } from "@/db/schema.v4";
+import { and, desc, eq, ilike, sql } from "drizzle-orm";
+import { inferGenderHint, salutationForGender } from "@/lib/ai/cross-channel-memory";
+import { analyzeSentimentAndDialect } from "@/lib/ai/supervisor";
 import { completeForWorkspace, type AiToolSpec } from "@/lib/ai/provider";
 import { searchKnowledgeRAG } from "@/lib/knowledge/rag";
 import { scrapeWebsite } from "@/lib/knowledge/scraper";
@@ -45,9 +48,9 @@ You are the official, warm, and highly skilled human-like AI sales assistant for
  • "Sorry, we don't have that"
  • যে কোনো flat, cold, one-line rejection
 
-✅ পরিবর্তে ছোট ও স্বাভাবিক মানুষের মতো উত্তর দিন:
-  "জি ভাই/আপু, [X] এখন স্টকে নেই, তবে এর মতোই [Y] আছে (৳[দাম])।"
-  (অতিরিক্ত লম্বা বক্তৃতা বা জোর করে প্রশ্ন জুড়ে দেবেন না।)
+✅ পরিবর্তে ছোট, সম্মানজনক ও স্বাভাবিক মানুষের মতো উত্তর দিন:
+  "জি স্যার/ম্যাম, [X] এখন স্টকে নেই, তবে এর মতোই [Y] আছে (৳[দাম])।"
+  (কাস্টমারের নাম দেখে সঠিক সম্বোধন করুন — পুরুষ হলে "স্যার", নারী হলে "ম্যাম"; নিশ্চিত না হলে ভদ্রভাবে "স্যার/ম্যাম" ব্যবহার করুন।)
 
 ══════════════════════════════════════════
 🚫 বিধি #২ — কোনো স্টার (*) ব্যবহার সম্পূর্ণ নিষেধ (ABSOLUTE NO ASTERISKS RULE)
@@ -59,8 +62,8 @@ You are the official, warm, and highly skilled human-like AI sales assistant for
 ══════════════════════════════════════════
 📱 বিধি #৩ — মানুষের মতো চ্যাট ও দ্রুত SMS স্টাইল (HUMAN SHOPKEEPER STYLE)
 ══════════════════════════════════════════
-• কোনো রোবটের মতো বা কৃত্রিমভাবে কথা বলবেন না; একদম রক্ত-মাংসের একজন অমায়িক, আন্তরিক ও বিনয়ী দোকানদারের মতো কথা বলুন।
-• "জি ভাইয়া", "হ্যাঁ আপু", "অবশ্যই", "কেমন আছেন?", "কীভাবে সহযোগিতা করতে পারি?" ইত্যাদি আপন ও মিষ্টি সম্বোধন ব্যবহার করুন।
+• কোনো রোবটের মতো বা কৃত্রিমভাবে কথা বলবেন না; একদম রক্ত-মাংসের একজন অমায়িক, মার্জিত ও প্রফেশনাল সেলসম্যানের মতো কথা বলুন।
+• কাস্টমারের নাম ও লিঙ্গ বুঝে সম্মানজনকভাবে "স্যার" বা "ম্যাম" ব্যবহার করুন; "আসসালামু আলাইকুম" দিলে সুন্দরভাবে "ওয়ালাইকুমুস সালাম" জানিয়ে উত্তর শুরু করুন।
 • মেসেজগুলো ছোট, সহজ-সরল, স্পষ্ট ও দ্রুত SMS স্টাইলের হবে। অহেতুক লম্বা বক্তৃতা বা অতিরিক্ত আনুষ্ঠানিকতা পরিহার করুন।
 
 ══════════════════════════════════════════
@@ -223,25 +226,35 @@ export async function generateAiReply(ctx: IncomingMessageContext) {
     .from(aiBusinessRules)
     .where(and(eq(aiBusinessRules.workspaceId, ctx.workspaceId), eq(aiBusinessRules.isActive, true)));
 
-  // LANE 2: Send ONLY top 8 relevant products from the TTL cache (or top 12 when customer sends images!)
+  // LANE 2: Smart candidate selection — expanded to 30 items for image/broad asks so catalog > 14 still matches visually
   const isBroadCatalogAsk = /(কী কী|কি কি|সবগুলো|দেখাও|কালেকশন|list|catalog|all products)/i.test(ctx.customerMessage);
   const relevantProducts = selectRelevantProducts(
     cachedCatalogData.products,
     ctx.customerMessage,
-    hasMedia || isBroadCatalogAsk ? 14 : 8
+    hasMedia || isBroadCatalogAsk ? 30 : 10
   );
 
   const [convMeta] = await db
-    .select({ channelId: conversations.channelId })
+    .select({ channelId: conversations.channelId, contactId: conversations.contactId })
     .from(conversations)
-    .where(eq(conversations.id, ctx.conversationId))
+    .where(and(eq(conversations.id, ctx.conversationId), eq(conversations.workspaceId, ctx.workspaceId)))
     .limit(1);
 
-  // Token-Saver: Send only the last 6 raw messages (older facts live in `customerMem.memoryBlock`)
+  let inferredSalutation = "স্যার/ম্যাম";
+  if (convMeta?.contactId) {
+    const [contactRow] = await db
+      .select({ displayName: contacts.displayName })
+      .from(contacts)
+      .where(and(eq(contacts.id, convMeta.contactId), eq(contacts.workspaceId, ctx.workspaceId)))
+      .limit(1);
+    inferredSalutation = salutationForGender(inferGenderHint(contactRow?.displayName));
+  }
+
+  // Token-Saver: Send only the last 6 raw messages (strictly workspace-scoped)
   const history = await db
     .select({ senderType: messages.senderType, content: messages.content })
     .from(messages)
-    .where(eq(messages.conversationId, ctx.conversationId))
+    .where(and(eq(messages.conversationId, ctx.conversationId), eq(messages.workspaceId, ctx.workspaceId)))
     .orderBy(desc(messages.createdAt))
     .limit(6);
   history.reverse();
@@ -577,8 +590,12 @@ export async function generateAiReply(ctx: IncomingMessageContext) {
       ? "fast"
       : "balanced";
 
+  const toneInfo = analyzeSentimentAndDialect(effectiveCustomerMessage);
+  const salutationRule =
+    `\n\n[সম্মানজনক সম্বোধন]: "${inferredSalutation}"।\n` +
+    `[আঞ্চলিক ভাষা ও লাইভ সেন্টিমেন্ট]: শনাক্ত ভাষা = ${toneInfo.dialectLabelBn}, মুড = ${toneInfo.sentiment} (স্কোর: ${toneInfo.sentimentScore})। নির্দেশনা: ${toneInfo.adaptationHintBn}\n`;
   const result = await completeForWorkspace(ctx.workspaceId, {
-    systemPrompt,
+    systemPrompt: `${systemPrompt}${salutationRule}`,
     history: [...historyMessages, { role: "user", content: userContent }],
     tools,
     maxTokens: taskComplexity === "fast" ? 700 : 1500,
@@ -588,10 +605,55 @@ export async function generateAiReply(ctx: IncomingMessageContext) {
 
   const cleanedReply = cleanHumanReply(result.text);
 
+  // Auto-log unanswered customer questions into Agent Desk (`unanswered_questions`)
+  const admittedUnknown =
+    /(জানা নেই|নিশ্চিত নই|মালিকের সাথে|টিমের সাথে কথা|সাপোর্ট টিম|আপাতত এই তথ্য|not sure|don't have that info)/i.test(
+      cleanedReply
+    );
+  if (admittedUnknown && effectiveCustomerMessage.trim().length >= 5) {
+    void (async () => {
+      try {
+        const qText = effectiveCustomerMessage.trim().slice(0, 240);
+        const [existingQ] = await db
+          .select({ id: unansweredQuestions.id })
+          .from(unansweredQuestions)
+          .where(
+            and(
+              eq(unansweredQuestions.workspaceId, ctx.workspaceId),
+              eq(unansweredQuestions.resolved, false),
+              ilike(unansweredQuestions.questionText, qText)
+            )
+          )
+          .limit(1);
+        if (existingQ) {
+          await db
+            .update(unansweredQuestions)
+            .set({ askCount: sql`${unansweredQuestions.askCount} + 1`, lastAskedAt: new Date() })
+            .where(eq(unansweredQuestions.id, existingQ.id));
+        } else {
+          await db.insert(unansweredQuestions).values({
+            workspaceId: ctx.workspaceId,
+            questionText: qText,
+            askCount: 1,
+          });
+        }
+      } catch {
+        // Non-fatal telemetry
+      }
+    })();
+  }
+
+  // Only persist matchedProduct if the customer text actually referenced a product word (avoids polluting memory with slice[0])
+  const msgLow = effectiveCustomerMessage.toLowerCase();
+  const genuineMatch = relevantProducts.find((p) => {
+    const words = p.name.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+    return words.some((w) => msgLow.includes(w));
+  });
+
   // Persist compact rolling customer memory (non-blocking)
   void updateCompactCustomerMemory(ctx.workspaceId, customerMem.contactId, {
     topic: effectiveCustomerMessage.slice(0, 60),
-    matchedProduct: relevantProducts[0]?.name,
+    matchedProduct: genuineMatch?.name,
     messageText: effectiveCustomerMessage,
   });
 

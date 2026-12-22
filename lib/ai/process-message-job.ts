@@ -34,17 +34,24 @@ export async function processMessageJob(job: MessageProcessingJob) {
       .limit(1);
 
     if (conv) {
-      const [contactRow] = await db
-        .select({ externalContactId: contacts.externalContactId })
-        .from(contacts)
-        .where(eq(contacts.id, conv.contactId))
+      const [chMeta] = await db
+        .select({ channelType: channels.channelType })
+        .from(channels)
+        .where(eq(channels.id, conv.channelId))
         .limit(1);
 
-      if (contactRow) {
-        // Send human-like seen checkmark & typing indicator (...)
-        // Video requirement: কাস্টমার সালাম দিলে এজেন্ট আগে সিন করে, তারপর টাইপিং দেখায়
-        const { sendSeenAndTyping } = await import("@/lib/meta/client");
-        await sendSeenAndTyping(conv.channelId, contactRow.externalContactId).catch(() => {});
+      if (chMeta?.channelType === "facebook") {
+        const [contactRow] = await db
+          .select({ externalContactId: contacts.externalContactId })
+          .from(contacts)
+          .where(eq(contacts.id, conv.contactId))
+          .limit(1);
+
+        if (contactRow) {
+          // Send human-like seen checkmark & typing indicator (...) on Facebook Messenger only
+          const { sendSeenAndTyping } = await import("@/lib/meta/client");
+          await sendSeenAndTyping(conv.channelId, contactRow.externalContactId).catch(() => {});
+        }
       }
     }
 
@@ -69,6 +76,23 @@ export async function processMessageJob(job: MessageProcessingJob) {
       customerMessage: job.customerMessage,
       attachments: job.attachments,
     });
+
+    // Spam / irrelevant messages: pause immediately WITHOUT charging wallet or replying to spammer
+    if (suggestedAction === "pause_spam") {
+      await db
+        .update(conversations)
+        .set({ mode: "paused" })
+        .where(and(eq(conversations.id, job.conversationId), eq(conversations.workspaceId, job.workspaceId)));
+      await db.insert(aiActivityLog).values({
+        workspaceId: job.workspaceId,
+        conversationId: job.conversationId,
+        actionLabel: `স্প্যাম/অপ্রাসঙ্গিক চ্যাটে AI পজ করা হয়েছে (০ টাকা চার্জ)`,
+        toolName: "pause_spam",
+        status: "success",
+        detail: { message: job.customerMessage.slice(0, 120) },
+      }).catch(() => {});
+      return;
+    }
 
     await recordAiReplyCharge({
       workspaceId: job.workspaceId,
@@ -132,24 +156,12 @@ export async function processMessageJob(job: MessageProcessingJob) {
         status: "needs_approval",
         detail: { reason: "Customer complaint / refund / return detected", message: job.customerMessage.slice(0, 200) },
       }).catch(() => {});
-    } else if (suggestedAction === "pause_spam") {
-      await db
-        .update(conversations)
-        .set({ mode: "paused" })
-        .where(eq(conversations.id, job.conversationId));
-      await db.insert(aiActivityLog).values({
-        workspaceId: job.workspaceId,
-        conversationId: job.conversationId,
-        actionLabel: `স্প্যাম/অপ্রাসঙ্গিক চ্যাটে AI পজ করা হয়েছে`,
-        toolName: "pause_spam",
-        status: "success",
-        detail: { message: job.customerMessage.slice(0, 120) },
-      }).catch(() => {});
     }
 
     const dispatchedCards: Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }> = [];
     let quickReplySpec: { promptText: string; options: string[] } | null = null;
     let orderConfirmationNote = "";
+    const extraToolNotes: string[] = [];
 
     for (const call of toolCalls) {
       const outcome = await dispatchToolCall(job.workspaceId, job.conversationId, call);
@@ -168,6 +180,20 @@ export async function processMessageJob(job: MessageProcessingJob) {
           `মোট বিল: ৳${ord.totalAmount}\n` +
           `ট্র্যাকিং লিংক: ${fullTrackUrl}` +
           (ord.riskMessage ? `\n⚠️ ${ord.riskMessage}` : "");
+      } else if (call.name === "track_order" && outcome && typeof outcome === "object") {
+        const tr = outcome as { found?: boolean; orderNumber?: string; status?: string; liveCourierStatus?: string; trackingCode?: string; message?: string };
+        if (tr.found && tr.orderNumber) {
+          extraToolNotes.push(
+            `📦 অর্ডার #${tr.orderNumber} স্ট্যাটাস: ${tr.liveCourierStatus || tr.status || "pending"}` +
+              (tr.trackingCode ? ` (ট্র্যাকিং: ${tr.trackingCode})` : "")
+          );
+        } else if (tr.message) {
+          extraToolNotes.push(tr.message);
+        }
+      } else if (call.name === "apply_coupon" && outcome && typeof outcome === "object") {
+        const cp = outcome as { valid?: boolean; message?: string; code?: string; discount?: number };
+        if (cp.message) extraToolNotes.push(cp.message);
+        else if (cp.valid && cp.code) extraToolNotes.push(`🎟️ কুপন ${cp.code} প্রযোজ্য (ছাড়: ৳${cp.discount ?? 0})`);
       } else if (call.name === "send_product_cards" && Array.isArray(outcome)) {
         dispatchedCards.push(
           ...(outcome as Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }>)
@@ -177,7 +203,8 @@ export async function processMessageJob(job: MessageProcessingJob) {
       }
     }
 
-    const finalReply = `${reply}${orderConfirmationNote}`.trim();
+    const extraNotesText = extraToolNotes.length > 0 ? `\n\n${extraToolNotes.join("\n")}` : "";
+    const finalReply = `${reply}${extraNotesText}${orderConfirmationNote}`.trim();
 
     // Detect if the AI suggested a product image URL in the response
     const imageUrlMatch = finalReply.match(/https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?/i);
@@ -243,16 +270,18 @@ export async function processMessageJob(job: MessageProcessingJob) {
           const waFinal = quickReplySpec ? `${waText}\n\nঅপশন: ${quickReplySpec.options.join(" | ")}` : waText;
           sendResult = await sendWhatsAppMessage(conv.channelId, contactRow.externalContactId, waFinal, productImageUrl);
         } else if (channelRow.channelType === "instagram") {
-          const igText =
+          const igBase =
             dispatchedCards.length > 0
-              ? `${finalReply}\n\n${dispatchedCards.map((c, idx) => `${idx + 1}. ${c.title} — ${c.subtitle}`).join("\n")}`
+              ? `${finalReply}\n\n${dispatchedCards.map((c, idx) => `${idx + 1}. ${c.title} — ${c.subtitle}${c.productUrl ? `\n${c.productUrl}` : ""}`).join("\n")}`
               : finalReply;
+          const igText = quickReplySpec ? `${igBase}\n\nঅপশন: ${quickReplySpec.options.join(" | ")}` : igBase;
           sendResult = await sendInstagramMessage(conv.channelId, contactRow.externalContactId, igText, productImageUrl);
         } else if (channelRow.channelType === "telegram") {
-          const tgText =
+          const tgBase =
             dispatchedCards.length > 0
-              ? `${finalReply}\n\n${dispatchedCards.map((c, idx) => `${idx + 1}. ${c.title} — ${c.subtitle}`).join("\n")}`
+              ? `${finalReply}\n\n${dispatchedCards.map((c, idx) => `${idx + 1}. ${c.title} — ${c.subtitle}${c.productUrl ? `\n${c.productUrl}` : ""}`).join("\n")}`
               : finalReply;
+          const tgText = quickReplySpec ? `${tgBase}\n\nঅপশন: ${quickReplySpec.options.join(" | ")}` : tgBase;
           sendResult = await sendTelegramMessage(conv.channelId, contactRow.externalContactId, tgText, productImageUrl);
         }
 
@@ -462,26 +491,47 @@ async function dispatchToolCall(
         .where(and(eq(coupons.workspaceId, workspaceId), eq(coupons.code, code), eq(coupons.isActive, true)))
         .limit(1);
       if (coupon) {
+        const now = new Date();
+        if (coupon.expiryDate && new Date(coupon.expiryDate) <= now) {
+          return { valid: false, code, message: `দুঃখিত, ${code} কুপনটির মেয়াদ শেষ হয়ে গেছে।` };
+        }
+        if (coupon.usageLimit !== null && coupon.usageCount >= coupon.usageLimit) {
+          return { valid: false, code, message: `দুঃখিত, ${code} কুপনটির ব্যবহারের সীমা শেষ।` };
+        }
+        if (coupon.minOrderAmount && subtotal > 0 && subtotal < Number(coupon.minOrderAmount)) {
+          return {
+            valid: false,
+            code,
+            message: `${code} কুপনের জন্য ন্যূনতম ৳${coupon.minOrderAmount} টাকার অর্ডার প্রয়োজন।`,
+          };
+        }
+
         let discount = 0;
+        let message = "";
         if (coupon.discountType === "percentage") {
           discount = (subtotal * Number(coupon.discountValue)) / 100;
           if (coupon.maxDiscountAmount) discount = Math.min(discount, Number(coupon.maxDiscountAmount));
+          discount = Math.min(subtotal, Math.round(discount * 100) / 100);
+          message = `🎟️ কুপন ${code} প্রযোজ্য (${coupon.discountValue}% ছাড়: ৳${discount.toFixed(0)})`;
         } else if (coupon.discountType === "fixed") {
-          discount = Number(coupon.discountValue);
+          discount = Math.min(subtotal > 0 ? subtotal : Number(coupon.discountValue), Number(coupon.discountValue));
+          message = `🎟️ কুপন ${code} প্রযোজ্য (৳${discount.toFixed(0)} ছাড়)`;
         } else if (coupon.discountType === "free_delivery") {
-          discount = 70;
+          // Do NOT hardcode 70 or subtract from subtotal — delivery charge is waived at checkout
+          discount = 0;
+          message = `🚚 কুপন ${code} প্রযোজ্য — ডেলিভারি চার্জ সম্পূর্ণ ফ্রি!`;
         }
         await db.insert(aiActivityLog).values({
           workspaceId,
           conversationId,
-          actionLabel: `কুপন যাচাই সফল: ${code} (ছাড় ৳${discount.toFixed(0)})`,
+          actionLabel: `কুপন যাচাই সফল: ${code}`,
           toolName: "apply_coupon",
           status: "success",
-          detail: { code, subtotal, discount },
+          detail: { code, subtotal, discount, discountType: coupon.discountType },
         });
-        return { valid: true, code, discount };
+        return { valid: true, code, discount, message };
       }
-      return { valid: false, code };
+      return { valid: false, code, message: `দুঃখিত, ${code} কুপন কোডটি সঠিক নয় বা নিষ্ক্রিয়।` };
     } catch (e) {
       console.error("Coupon tool execution error:", e);
     }

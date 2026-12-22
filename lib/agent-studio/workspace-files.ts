@@ -34,7 +34,7 @@ const CODE_EXTS = new Set([
   ".sql", ".sh", ".ps1", ".bat", ".yaml", ".yml", ".toml", ".ini", ".dockerfile",
 ]);
 const DATA_EXTS = new Set([".json", ".csv", ".tsv", ".xml", ".ndjson"]);
-const DOC_EXTS = new Set([".md", ".txt", ".pdf", ".doc", ".docx", ".rtf", ".log"]);
+const DOC_EXTS = new Set([".md", ".txt", ".srt", ".vtt", ".pdf", ".doc", ".docx", ".rtf", ".log"]);
 
 const MIME_MAP: Record<string, string> = {
   ".mp4": "video/mp4",
@@ -73,6 +73,8 @@ const MIME_MAP: Record<string, string> = {
   ".xml": "application/xml; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
+  ".srt": "application/x-subrip; charset=utf-8",
+  ".vtt": "text/vtt; charset=utf-8",
   ".py": "text/plain; charset=utf-8",
   ".sql": "text/plain; charset=utf-8",
   ".sh": "text/plain; charset=utf-8",
@@ -85,7 +87,7 @@ const MIME_MAP: Record<string, string> = {
 const TEXT_EXTS = new Set([
   ...CODE_EXTS,
   ...DATA_EXTS,
-  ".md", ".txt", ".log", ".svg", ".env.example", ".gitignore", ".editorconfig",
+  ".md", ".txt", ".srt", ".vtt", ".log", ".svg", ".env.example", ".gitignore", ".editorconfig",
 ]);
 
 export function classifyFile(filename: string): {

@@ -1,35 +1,16 @@
 {
-  "name": "Omnichat AI Studio",
+  "name": "Omnichat — AI Business & Creator OS",
   "short_name": "Omnichat",
-  "description": "Omnichannel AI Command Agent, Video Auto-Publisher, Software Studio & Calling Platform",
-  "start_url": "/command-agent",
+  "description": "All-in-one Omnichannel AI Inbox, Multi-Agent Supervisor, Fraud Checker & OMS SaaS",
+  "start_url": "/dashboard",
   "display": "standalone",
-  "background_color": "#0a0a0c",
-  "theme_color": "#0a0a0c",
+  "background_color": "#0f172a",
+  "theme_color": "#2563eb",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
-    }
-  ],
-  "shortcuts": [
-    {
-      "name": "AI Command Agent",
-      "url": "/command-agent"
-    },
-    {
-      "name": "Video API & Auto-Publish",
-      "url": "/command-agent?tab=video"
-    },
-    {
-      "name": "File & Software Studio",
-      "url": "/command-agent?tab=studio"
-    },
-    {
-      "name": "Dashboard",
-      "url": "/dashboard"
+      "src": "/favicon.ico",
+      "sizes": "64x64 32x32 24x24 16x16",
+      "type": "image/x-icon"
     }
   ]
 }

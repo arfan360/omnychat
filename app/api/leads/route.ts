@@ -56,23 +56,28 @@ export async function POST(req: NextRequest) {
   }
 
   if (body.id) {
-    // Update existing lead
+    // Update existing lead (supports clearing followUpDate to null and editing name/phone/dealValue)
     const updateData: Record<string, unknown> = { updatedAt: new Date() };
+    if (body.name !== undefined) updateData.name = body.name;
+    if (body.phone !== undefined) updateData.phone = body.phone || null;
+    if (body.dealValue !== undefined) {
+      updateData.dealValue = body.dealValue !== null && String(body.dealValue).trim() !== "" ? String(body.dealValue) : null;
+    }
     if (body.stage) updateData.stage = body.stage;
     if (body.lostReason !== undefined) updateData.lostReason = body.lostReason;
-    if (parsedDate) updateData.followUpDate = parsedDate;
+    if (body.followUpDate !== undefined) updateData.followUpDate = parsedDate;
     if (body.notes !== undefined) updateData.notes = body.notes;
 
     const updated = await db
       .update(leads)
       .set(updateData)
       .where(and(eq(leads.id, body.id), eq(leads.workspaceId, context.activeWorkspace.id)))
-      .returning({ id: leads.id });
+      .returning();
 
     if (updated.length === 0) {
       return NextResponse.json({ error: "Lead not found" }, { status: 404 });
     }
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, lead: updated[0] });
   }
 
   if (!body.name) {

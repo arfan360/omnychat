@@ -4,7 +4,7 @@ import { resolveWorkspaceByExternalChannelId } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { contacts, conversations, messages } from "@/db/schema.channels";
 import { aiAgents } from "@/db/schema.ai";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { enqueueMessageProcessing } from "@/lib/queue/events";
 
 /**
@@ -62,7 +62,45 @@ export async function POST(request: NextRequest) {
 
     for (const messagingEvent of entry.messaging ?? []) {
       const senderIgsid: string = messagingEvent.sender?.id;
+      const recipientIgsid: string = messagingEvent.recipient?.id;
+      const isEcho = Boolean(messagingEvent.message?.is_echo);
       let text: string = messagingEvent.message?.text || "";
+      const extMsgId: string | null = messagingEvent.message?.mid ?? null;
+
+      // Owner / moderator echo from Instagram/Business Suite: ONLY echoes may toggle AI/Human mode via "."
+      if (isEcho) {
+        if (!recipientIgsid) continue;
+        const [echoContact] = await db
+          .select({ id: contacts.id })
+          .from(contacts)
+          .where(
+            and(
+              eq(contacts.workspaceId, channel.workspaceId),
+              eq(contacts.channelId, channel.id),
+              eq(contacts.externalContactId, recipientIgsid)
+            )
+          )
+          .limit(1);
+        if (!echoContact) continue;
+        const [echoConv] = await db
+          .select({ id: conversations.id, mode: conversations.mode })
+          .from(conversations)
+          .where(
+            and(
+              eq(conversations.workspaceId, channel.workspaceId),
+              eq(conversations.channelId, channel.id),
+              eq(conversations.contactId, echoContact.id)
+            )
+          )
+          .orderBy(desc(conversations.lastMessageAt))
+          .limit(1);
+        if (echoConv && text.trim() === ".") {
+          const nextMode = echoConv.mode === "ai" ? "human" : "ai";
+          await db.update(conversations).set({ mode: nextMode }).where(eq(conversations.id, echoConv.id));
+        }
+        continue;
+      }
+
       const rawAttachments = messagingEvent.message?.attachments || [];
       const attachments: Array<{ type: "image" | "audio" | "file"; url: string; mimeType?: string }> = [];
 
@@ -78,6 +116,16 @@ export async function POST(request: NextRequest) {
 
       if (!senderIgsid || (!text && attachments.length === 0)) continue;
 
+      // Deduplicate retried webhook deliveries
+      if (extMsgId) {
+        const [dup] = await db
+          .select({ id: messages.id })
+          .from(messages)
+          .where(and(eq(messages.workspaceId, channel.workspaceId), eq(messages.externalMessageId, extMsgId)))
+          .limit(1);
+        if (dup) continue;
+      }
+
       const [contact] = await db
         .insert(contacts)
         .values({ workspaceId: channel.workspaceId, channelId: channel.id, externalContactId: senderIgsid })
@@ -88,17 +136,18 @@ export async function POST(request: NextRequest) {
         .returning({ id: contacts.id });
       if (!contact) continue;
 
+      // Find latest conversation for this contact; auto-reopen if resolved
       const [existing] = await db
-        .select({ id: conversations.id, mode: conversations.mode })
+        .select({ id: conversations.id, mode: conversations.mode, status: conversations.status })
         .from(conversations)
         .where(
           and(
             eq(conversations.workspaceId, channel.workspaceId),
             eq(conversations.channelId, channel.id),
-            eq(conversations.contactId, contact.id),
-            eq(conversations.status, "open")
+            eq(conversations.contactId, contact.id)
           )
         )
+        .orderBy(desc(conversations.lastMessageAt))
         .limit(1);
 
       let conversationId = existing?.id;
@@ -111,6 +160,11 @@ export async function POST(request: NextRequest) {
           .returning({ id: conversations.id, mode: conversations.mode });
         conversationId = created?.id;
         mode = created?.mode ?? "ai";
+      } else if (existing?.status === "resolved") {
+        await db
+          .update(conversations)
+          .set({ status: "open", snoozeUntil: null })
+          .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, channel.workspaceId)));
       }
       if (!conversationId) continue;
 
@@ -120,17 +174,13 @@ export async function POST(request: NextRequest) {
         senderType: "customer",
         content: text,
         attachments,
-        externalMessageId: messagingEvent.message?.mid ?? null,
+        externalMessageId: extMsgId,
       });
 
-      await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
-
-      // Dot (.) Quick Human Takeover Toggle (matches Facebook & WhatsApp)
-      if (text.trim() === ".") {
-        const nextMode = mode === "ai" ? "human" : "ai";
-        await db.update(conversations).set({ mode: nextMode }).where(eq(conversations.id, conversationId));
-        continue;
-      }
+      await db
+        .update(conversations)
+        .set({ lastMessageAt: new Date() })
+        .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, channel.workspaceId)));
 
       if (!channel.aiReplyEnabled || mode === "human" || mode === "paused") continue;
 

@@ -19,7 +19,7 @@ import {
   smsTransactionSources,
   smsImportSessions,
 } from "@/db/schema.sms";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { ParsedSmsTransaction, SmsDirection } from "./parser";
 import { smsFingerprintOf } from "./fingerprint";
 
@@ -179,7 +179,7 @@ export async function processBatch(params: {
       lastProcessedTimestamp: batchLastTimestamp,
       updatedAt: new Date(),
     })
-    .where(eq(smsImportSessions.id, importSessionId));
+    .where(and(eq(smsImportSessions.id, importSessionId), eq(smsImportSessions.workspaceId, workspaceId)));
 
   return result;
 }

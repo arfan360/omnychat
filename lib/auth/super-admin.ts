@@ -22,22 +22,23 @@ export function isSuperAdminEmail(email?: string | null): boolean {
  * In development, localhost is permitted for testing unless strictly in production.
  */
 export function isSuperAdminDomain(host?: string | null): boolean {
-  if (!host) return true; // fallback if host header is not provided
+  if (!host) return false;
   const cleanHost = host.toLowerCase().split(":")[0].trim();
   const configuredDomain = (process.env.SUPER_ADMIN_DOMAIN || "superadmin.com").toLowerCase().trim();
 
-  // Exact match to configured domain (e.g. superadmin.com) or subdomain (e.g. superadmin.localhost)
-  if (cleanHost === configuredDomain || cleanHost.startsWith("superadmin.")) {
+  // Exact match to configured domain or valid subdomain of it (never match attacker domains like superadmin.evil.com)
+  if (cleanHost === configuredDomain || cleanHost.endsWith(`.${configuredDomain}`)) {
     return true;
   }
 
-  // Local and development convenience
+  // Local development convenience only (disabled in production)
   if (
-    cleanHost === "localhost" ||
-    cleanHost === "127.0.0.1" ||
-    cleanHost.startsWith("192.168.") ||
-    cleanHost.startsWith("10.") ||
-    cleanHost.endsWith(".local")
+    process.env.NODE_ENV !== "production" &&
+    (cleanHost === "localhost" ||
+      cleanHost === "127.0.0.1" ||
+      cleanHost.startsWith("192.168.") ||
+      cleanHost.startsWith("10.") ||
+      cleanHost.endsWith(".local"))
   ) {
     return true;
   }

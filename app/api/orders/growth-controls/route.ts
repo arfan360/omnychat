@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getSession } from "@/lib/auth/session";
-import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import {
   getLowStockProducts,
   getRiskRuleConfig,
@@ -27,7 +27,7 @@ const SaveSchema = z.discriminatedUnion("section", [
   z.object({
     section: z.literal("capi"),
     pixelId: z.string().min(4).max(60),
-    accessToken: z.string().min(10).max(4000),
+    accessToken: z.string().max(4000).optional(),
     testEventCode: z.string().max(80).optional(),
     enabled: z.boolean(),
   }),
@@ -40,6 +40,7 @@ export async function GET() {
   if (!context) return NextResponse.json({ error: "No workspace found" }, { status: 404 });
 
   const wsId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, wsId, ["owner", "admin", "agent"]);
   try {
     const [riskConfig, capi, lowStock] = await Promise.all([
       getRiskRuleConfig(wsId),
@@ -77,6 +78,7 @@ export async function POST(req: NextRequest) {
   }
 
   const wsId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, wsId, ["owner", "admin", "agent"]);
   try {
     const payload = parsed.data;
     if (payload.section === "risk") {

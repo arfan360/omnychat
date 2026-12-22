@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { aiAgents } from "@/db/schema.ai";
 import { workspaces } from "@/db/schema.core";
 import { eq, and } from "drizzle-orm";
+import { z } from "zod";
 import { synthesizeSpeech } from "@/lib/voice/cloning";
 import { throttle } from "@/lib/rate-limit";
 
@@ -43,8 +44,9 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}));
 
+  const isAuthenticatedCaller = Boolean(workspaceId);
   // 3. Check public widget workspaceId validation
-  if (!workspaceId && body.workspaceId) {
+  if (!workspaceId && body.workspaceId && z.string().uuid().safeParse(body.workspaceId).success) {
     const [ws] = await db
       .select({ id: workspaces.id })
       .from(workspaces)
@@ -65,7 +67,8 @@ export async function POST(req: NextRequest) {
   if (throttled) return throttled;
 
   let text = (body.text as string)?.trim();
-  let voiceId = (body.voiceId as string)?.trim();
+  // Public unauthenticated widget callers may NOT pick arbitrary ElevenLabs voiceIds (prevents cost abuse)
+  let voiceId = isAuthenticatedCaller ? (body.voiceId as string)?.trim() : "";
 
   if (!text) {
     return NextResponse.json({ error: "Text is required" }, { status: 400 });

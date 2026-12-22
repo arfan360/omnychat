@@ -1,5 +1,7 @@
 # AGENT.md — Omnichat: Omnichannel AI Chatbot, Business Integration & Voice Agent Platform
 
+> **⚠️ আপডেট (২২ ডিসেম্বর ২০২৬ — v5 Super-App):** এই ফাইলের অনেক তথ্য (Neon Postgres, ২২ টেবিল) এখন **সেকেলে**। সর্বশেষ **Modular Super-App (১০-প্ল্যাটফর্ম সোশ্যাল হাব, AI Video Studio, Website Builder, ৬৮টি লাইভ Supabase টেবিল ও App Review চেকলিস্ট)**-এর জন্য প্রথমে **[`AGENT_5.md`](AGENT_5.md)** (এবং বিস্তারিত অডিট লগের জন্য **[`AGENT_4.md`](AGENT_4.md)**) পড়ুন। নিচের লেখাটি ঐতিহাসিক রেফারেন্স হিসেবে রাখা হলো।
+
 This file exists so that **any developer, or any future AI agent session**,
 can pick this project up without re-reading the entire chat history. Read
 this file fully before making changes. If you are an AI agent continuing

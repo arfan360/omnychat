@@ -5,6 +5,7 @@ import {
   usageLedger,
   workspaceWallets,
 } from "@/db/schema.growth";
+import { notifications } from "@/db/schema.v4";
 import { workspaces } from "@/db/schema.core";
 
 export type BillingMode = "payg" | "hybrid" | "subscription";
@@ -21,6 +22,15 @@ export interface PlatformBillingConfigDTO {
   freeStarterCreditBdt: string;
   chargeWhenOwnKey: boolean;
   blockWhenZero: boolean;
+  manualBkashNumber: string;
+  manualNagadNumber: string;
+  manualRocketNumber: string;
+  manualBankInfo: string;
+  manualPaymentNote: string;
+  tokenSystemEnabled: boolean;
+  tokensPerMessage: number;
+  starterTokens: number;
+  tokensPerBdt: number;
   updatedByEmail: string | null;
   updatedAt: string | null;
 }
@@ -36,6 +46,15 @@ export const DEFAULT_BILLING_CONFIG: PlatformBillingConfigDTO = {
   freeStarterCreditBdt: "20.00",
   chargeWhenOwnKey: false,
   blockWhenZero: false,
+  manualBkashNumber: "",
+  manualNagadNumber: "",
+  manualRocketNumber: "",
+  manualBankInfo: "",
+  manualPaymentNote: "",
+  tokenSystemEnabled: false,
+  tokensPerMessage: 1,
+  starterTokens: 1000,
+  tokensPerBdt: 10,
   updatedByEmail: null,
   updatedAt: null,
 };
@@ -62,6 +81,15 @@ function toConfigDTO(row: typeof platformBillingConfig.$inferSelect): PlatformBi
     freeStarterCreditBdt: String(row.freeStarterCreditBdt),
     chargeWhenOwnKey: row.chargeWhenOwnKey,
     blockWhenZero: row.blockWhenZero,
+    manualBkashNumber: row.manualBkashNumber ?? "",
+    manualNagadNumber: row.manualNagadNumber ?? "",
+    manualRocketNumber: row.manualRocketNumber ?? "",
+    manualBankInfo: row.manualBankInfo ?? "",
+    manualPaymentNote: row.manualPaymentNote ?? "",
+    tokenSystemEnabled: Boolean(row.tokenSystemEnabled),
+    tokensPerMessage: Math.max(1, Number(row.tokensPerMessage) || 1),
+    starterTokens: Math.max(0, Number(row.starterTokens) || 0),
+    tokensPerBdt: Math.max(1, Number(row.tokensPerBdt) || 10),
     updatedByEmail: row.updatedByEmail ?? null,
     updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
   };
@@ -115,6 +143,15 @@ export async function updatePlatformBillingConfig(
     freeStarterCreditBdt: number;
     chargeWhenOwnKey: boolean;
     blockWhenZero: boolean;
+    manualBkashNumber: string;
+    manualNagadNumber: string;
+    manualRocketNumber: string;
+    manualBankInfo: string;
+    manualPaymentNote: string;
+    tokenSystemEnabled: boolean;
+    tokensPerMessage: number;
+    starterTokens: number;
+    tokensPerBdt: number;
   }>,
   adminEmail: string
 ): Promise<PlatformBillingConfigDTO> {
@@ -134,6 +171,15 @@ export async function updatePlatformBillingConfig(
   if (typeof patch.freeStarterCreditBdt === "number") updateValues.freeStarterCreditBdt = patch.freeStarterCreditBdt.toFixed(2);
   if (typeof patch.chargeWhenOwnKey === "boolean") updateValues.chargeWhenOwnKey = patch.chargeWhenOwnKey;
   if (typeof patch.blockWhenZero === "boolean") updateValues.blockWhenZero = patch.blockWhenZero;
+  if (typeof patch.manualBkashNumber === "string") updateValues.manualBkashNumber = patch.manualBkashNumber.trim();
+  if (typeof patch.manualNagadNumber === "string") updateValues.manualNagadNumber = patch.manualNagadNumber.trim();
+  if (typeof patch.manualRocketNumber === "string") updateValues.manualRocketNumber = patch.manualRocketNumber.trim();
+  if (typeof patch.manualBankInfo === "string") updateValues.manualBankInfo = patch.manualBankInfo.trim();
+  if (typeof patch.manualPaymentNote === "string") updateValues.manualPaymentNote = patch.manualPaymentNote.trim();
+  if (typeof patch.tokenSystemEnabled === "boolean") updateValues.tokenSystemEnabled = patch.tokenSystemEnabled;
+  if (typeof patch.tokensPerMessage === "number") updateValues.tokensPerMessage = Math.max(1, Math.round(patch.tokensPerMessage));
+  if (typeof patch.starterTokens === "number") updateValues.starterTokens = Math.max(0, Math.round(patch.starterTokens));
+  if (typeof patch.tokensPerBdt === "number") updateValues.tokensPerBdt = Math.max(1, Math.round(patch.tokensPerBdt));
 
   const [updated] = await db
     .update(platformBillingConfig)
@@ -156,6 +202,7 @@ export async function ensureWorkspaceWallet(workspaceId: string, config?: Platfo
   const cfg = config ?? (await getPlatformBillingConfig()).config;
   const starter = Math.max(0, Number(cfg.freeStarterCreditBdt) || 0);
   const starterStr = starter.toFixed(4);
+  const starterTok = Math.max(0, Math.round(Number(cfg.starterTokens) || 0));
 
   const [created] = await db
     .insert(workspaceWallets)
@@ -166,6 +213,11 @@ export async function ensureWorkspaceWallet(workspaceId: string, config?: Platfo
       totalSpentBdt: "0.0000",
       meteringOverride: "inherit",
       customRateMultiplier: "1.00",
+      tokenBalance: starterTok,
+      totalTokensGranted: starterTok,
+      totalTokensUsed: 0,
+      tokenPaused: false,
+      tokenPausedReason: null,
     })
     .onConflictDoNothing()
     .returning();
@@ -207,6 +259,25 @@ export function isMeteringActiveForWallet(
 }
 
 /**
+ * Resolves a single store's independent token/coin policy.
+ * Example: Rakib = ON, 2 coins/msg; Rafiq = ON, 5 coins/msg; Store C = OFF.
+ */
+export function resolveStoreTokenPolicy(
+  config: PlatformBillingConfigDTO,
+  wallet?: { tokenSystemOverride?: string | null; customTokensPerMessage?: number | null } | null
+): { enabled: boolean; costPerMsg: number } {
+  const override = wallet?.tokenSystemOverride || "inherit";
+  const enabled =
+    override === "on" ? true : override === "off" ? false : Boolean(config.tokenSystemEnabled);
+  const custom = wallet?.customTokensPerMessage;
+  const costPerMsg =
+    typeof custom === "number" && Number.isFinite(custom) && custom >= 1
+      ? Math.round(custom)
+      : Math.max(1, Math.round(config.tokensPerMessage || 1));
+  return { enabled, costPerMsg };
+}
+
+/**
  * Checks whether a workspace should be paused because its prepaid wallet hit 0.
  * Never blocks when metering is OFF or Super Admin has `blockWhenZero = false`.
  */
@@ -215,10 +286,35 @@ export async function shouldBlockForLowBalance(workspaceId: string, hasOwnKey: b
     const { config, schemaReady } = await getPlatformBillingConfig();
     if (!schemaReady) return false;
     if (hasOwnKey && !config.chargeWhenOwnKey) return false;
-    if (!config.blockWhenZero) return false;
 
     const wallet = await ensureWorkspaceWallet(workspaceId, config);
     if (!wallet) return false;
+
+    // 1. Per-Store Token/Coin Quota check (e.g. Rakib: 2 coins/msg, Rafiq: 5 coins/msg)
+    const tokenPolicy = resolveStoreTokenPolicy(config, wallet);
+    if (tokenPolicy.enabled && wallet.meteringOverride !== "off") {
+      const cost = tokenPolicy.costPerMsg;
+      if (wallet.tokenBalance < cost) {
+        if (!wallet.tokenPaused) {
+          const reason = `আপনার টোকেন/কয়েন শেষ হয়ে গেছে (বাকি ${wallet.tokenBalance}, প্রতি মেসেজে ${cost} কয়েন লাগে)। অনুগ্রহ করে রিচার্জ করুন।`;
+          await db
+            .update(workspaceWallets)
+            .set({ tokenPaused: true, tokenPausedReason: reason, updatedAt: new Date() })
+            .where(eq(workspaceWallets.workspaceId, workspaceId));
+          await db.insert(notifications).values({
+            workspaceId,
+            type: "token_exhausted",
+            title: "🛑 AI কয়েন/টোকেন শেষ — স্বয়ংক্রিয়ভাবে বন্ধ",
+            body: reason,
+            linkUrl: "/billing",
+          }).catch(() => {});
+        }
+        return true;
+      }
+    }
+
+    // 2. Prepaid BDT balance check (when blockWhenZero is enabled)
+    if (!config.blockWhenZero) return false;
     if (!isMeteringActiveForWallet(config, wallet.meteringOverride)) return false;
 
     return Number(wallet.balanceBdt) <= 0;
@@ -247,15 +343,62 @@ export async function recordAiReplyCharge(params: {
     const wallet = await ensureWorkspaceWallet(params.workspaceId, config);
     if (!wallet) return { charged: false, amountBdt: 0, reason: "wallet_unavailable" };
 
-    if (!isMeteringActiveForWallet(config, wallet.meteringOverride)) {
-      return { charged: false, amountBdt: 0, reason: "metering_off" };
-    }
-
     if (params.hasOwnKey && !config.chargeWhenOwnKey) {
       return { charged: false, amountBdt: 0, reason: "byok_exempt" };
     }
 
     const isZeroToken = Boolean(params.laneUsed && params.laneUsed.startsWith("zero_token:"));
+
+    // 1. Per-Store Token/Coin deduction (independent per merchant!)
+    const tokenPolicy = resolveStoreTokenPolicy(config, wallet);
+    if (tokenPolicy.enabled && wallet.meteringOverride !== "off" && !isZeroToken) {
+      const cost = tokenPolicy.costPerMsg;
+      const [tokUpdated] = await db
+        .update(workspaceWallets)
+        .set({
+          tokenBalance: sql`greatest(0, ${workspaceWallets.tokenBalance} - ${cost})`,
+          totalTokensUsed: sql`${workspaceWallets.totalTokensUsed} + ${cost}`,
+          tokenPaused: sql`case when (${workspaceWallets.tokenBalance} - ${cost}) < ${cost} then true else false end`,
+          tokenPausedReason: sql`case when (${workspaceWallets.tokenBalance} - ${cost}) < ${cost} then ${`আপনার টোকেন/কয়েন শেষ হয়ে গেছে (প্রতি মেসেজে ${cost} কয়েন লাগে)। অনুগ্রহ করে রিচার্জ করুন।`} else null end`,
+          updatedAt: new Date(),
+        })
+        .where(eq(workspaceWallets.workspaceId, params.workspaceId))
+        .returning({
+          tokenBalance: workspaceWallets.tokenBalance,
+          tokenPaused: workspaceWallets.tokenPaused,
+        });
+
+      const remaining = tokUpdated?.tokenBalance ?? Math.max(0, wallet.tokenBalance - cost);
+      await db.insert(usageLedger).values({
+        workspaceId: params.workspaceId,
+        conversationId: params.conversationId ?? null,
+        entryType: "token_usage",
+        channelType: params.channelType,
+        tier: "token",
+        provider: params.routingMeta?.provider ?? null,
+        model: params.routingMeta?.model ?? null,
+        amountBdt: "0.0000",
+        balanceAfterBdt: String(wallet.balanceBdt),
+        note: tokUpdated?.tokenPaused
+          ? `AI উত্তর (-${cost} কয়েন | বাকি ${remaining} — শেষ, অটো-বন্ধ!)`
+          : `AI উত্তর (-${cost} কয়েন | বাকি ${remaining})`,
+      }).catch(() => {});
+
+      if (tokUpdated?.tokenPaused && !wallet.tokenPaused) {
+        await db.insert(notifications).values({
+          workspaceId: params.workspaceId,
+          type: "token_exhausted",
+          title: "🛑 AI কয়েন/টোকেন শেষ — স্বয়ংক্রিয়ভাবে বন্ধ",
+          body: `আপনার আর মাত্র ${remaining}টি কয়েন বাকি আছে (প্রতি মেসেজে ${cost} কয়েন লাগে)। AI পুনরায় চালু করতে /billing থেকে রিচার্জ অনুরোধ পাঠান।`,
+          linkUrl: "/billing",
+        }).catch(() => {});
+      }
+    }
+
+    if (!isMeteringActiveForWallet(config, wallet.meteringOverride)) {
+      return { charged: false, amountBdt: 0, reason: "metering_off" };
+    }
+
     const tier: "zero_token" | "fast" | "balanced" | "power" = isZeroToken
       ? "zero_token"
       : params.routingMeta?.tier ?? "balanced";
@@ -331,52 +474,164 @@ export async function adjustWorkspaceWallet(params: {
   const wallet = await ensureWorkspaceWallet(params.workspaceId);
   if (!wallet) throw new Error("Wallet could not be created");
 
-  if (params.idempotencyKey) {
-    const [dup] = await db
-      .select({ balanceAfterBdt: usageLedger.balanceAfterBdt })
-      .from(usageLedger)
-      .where(eq(usageLedger.idempotencyKey, params.idempotencyKey))
-      .limit(1);
-    if (dup) {
-      return { ok: true, balanceAfterBdt: Number(dup.balanceAfterBdt), deduplicated: true };
-    }
-  }
-
   const deltaNum = Number(params.amountBdt.toFixed(4));
   const deltaStr = deltaNum.toFixed(4);
   const absStr = Math.abs(deltaNum).toFixed(4);
 
-  const [updated] = await db
-    .update(workspaceWallets)
-    .set({
-      balanceBdt: sql`${workspaceWallets.balanceBdt} + ${deltaStr}::numeric`,
-      totalTopupBdt:
-        deltaNum > 0
-          ? sql`${workspaceWallets.totalTopupBdt} + ${absStr}::numeric`
-          : workspaceWallets.totalTopupBdt,
-      totalSpentBdt:
-        deltaNum < 0
-          ? sql`${workspaceWallets.totalSpentBdt} + ${absStr}::numeric`
-          : workspaceWallets.totalSpentBdt,
-      updatedAt: new Date(),
-    })
-    .where(eq(workspaceWallets.workspaceId, params.workspaceId))
-    .returning({ balanceBdt: workspaceWallets.balanceBdt });
+  // Run inside a single transaction and claim idempotencyKey FIRST (insert ledger -> update wallet)
+  // so concurrent webhooks/IPN calls can NEVER double-credit the wallet balance.
+  return db.transaction(async (tx) => {
+    if (params.idempotencyKey) {
+      const [dup] = await tx
+        .select({ balanceAfterBdt: usageLedger.balanceAfterBdt })
+        .from(usageLedger)
+        .where(eq(usageLedger.idempotencyKey, params.idempotencyKey))
+        .limit(1);
+      if (dup) {
+        return { ok: true, balanceAfterBdt: Number(dup.balanceAfterBdt), deduplicated: true };
+      }
+    }
 
-  const balanceAfterStr = String(updated?.balanceBdt ?? wallet.balanceBdt);
+    const [insertedLedger] = await tx
+      .insert(usageLedger)
+      .values({
+        workspaceId: params.workspaceId,
+        entryType: params.entryType,
+        channelType: "admin",
+        tier: deltaNum >= 0 ? "topup" : "credit",
+        amountBdt: deltaStr,
+        balanceAfterBdt: String(wallet.balanceBdt),
+        note: params.note,
+        idempotencyKey: params.idempotencyKey ?? null,
+      })
+      .onConflictDoNothing()
+      .returning({ id: usageLedger.id });
 
-  await db.insert(usageLedger).values({
-    workspaceId: params.workspaceId,
-    entryType: params.entryType,
-    channelType: "admin",
-    tier: deltaNum >= 0 ? "topup" : "credit",
-    amountBdt: deltaStr,
-    balanceAfterBdt: balanceAfterStr,
-    note: params.note,
-    idempotencyKey: params.idempotencyKey ?? null,
+    if (!insertedLedger && params.idempotencyKey) {
+      const [existing] = await tx
+        .select({ balanceAfterBdt: usageLedger.balanceAfterBdt })
+        .from(usageLedger)
+        .where(eq(usageLedger.idempotencyKey, params.idempotencyKey))
+        .limit(1);
+      return {
+        ok: true,
+        balanceAfterBdt: Number(existing?.balanceAfterBdt ?? wallet.balanceBdt),
+        deduplicated: true,
+      };
+    }
+
+    const [updated] = await tx
+      .update(workspaceWallets)
+      .set({
+        balanceBdt: sql`${workspaceWallets.balanceBdt} + ${deltaStr}::numeric`,
+        totalTopupBdt:
+          deltaNum > 0
+            ? sql`${workspaceWallets.totalTopupBdt} + ${absStr}::numeric`
+            : workspaceWallets.totalTopupBdt,
+        totalSpentBdt:
+          deltaNum < 0
+            ? sql`${workspaceWallets.totalSpentBdt} + ${absStr}::numeric`
+            : workspaceWallets.totalSpentBdt,
+        updatedAt: new Date(),
+      })
+      .where(eq(workspaceWallets.workspaceId, params.workspaceId))
+      .returning({ balanceBdt: workspaceWallets.balanceBdt });
+
+    const balanceAfterStr = String(updated?.balanceBdt ?? wallet.balanceBdt);
+    if (insertedLedger) {
+      await tx
+        .update(usageLedger)
+        .set({ balanceAfterBdt: balanceAfterStr })
+        .where(eq(usageLedger.id, insertedLedger.id));
+    }
+
+    return { ok: true, balanceAfterBdt: Number(balanceAfterStr) };
   });
+}
 
-  return { ok: true, balanceAfterBdt: Number(balanceAfterStr) };
+/**
+ * Atomically grants or deducts AI tokens and AUTO-RESUMES the workspace when
+ * the resulting token balance is enough to send another message (`>= tokensPerMessage`).
+ */
+export async function adjustWorkspaceTokens(params: {
+  workspaceId: string;
+  tokensDelta: number;
+  note: string;
+  idempotencyKey?: string;
+}): Promise<{ ok: boolean; tokenBalance: number; tokenPaused: boolean; deduplicated?: boolean }> {
+  const { config } = await getPlatformBillingConfig();
+  const wallet = await ensureWorkspaceWallet(params.workspaceId, config);
+  if (!wallet) throw new Error("Wallet could not be created");
+
+  const delta = Math.round(params.tokensDelta);
+  const policy = resolveStoreTokenPolicy(config, wallet);
+  const costPerMsg = policy.costPerMsg;
+
+  return db.transaction(async (tx) => {
+    if (params.idempotencyKey) {
+      const [dup] = await tx
+        .select({ id: usageLedger.id })
+        .from(usageLedger)
+        .where(eq(usageLedger.idempotencyKey, params.idempotencyKey))
+        .limit(1);
+      if (dup) {
+        return {
+          ok: true,
+          tokenBalance: wallet.tokenBalance,
+          tokenPaused: wallet.tokenPaused,
+          deduplicated: true,
+        };
+      }
+    }
+
+    const [insertedLedger] = await tx
+      .insert(usageLedger)
+      .values({
+        workspaceId: params.workspaceId,
+        entryType: delta >= 0 ? "token_topup" : "token_adjust",
+        channelType: "admin",
+        tier: "token",
+        amountBdt: "0.0000",
+        balanceAfterBdt: String(wallet.balanceBdt),
+        note: params.note,
+        idempotencyKey: params.idempotencyKey ?? null,
+      })
+      .onConflictDoNothing()
+      .returning({ id: usageLedger.id });
+
+    if (!insertedLedger && params.idempotencyKey) {
+      return {
+        ok: true,
+        tokenBalance: wallet.tokenBalance,
+        tokenPaused: wallet.tokenPaused,
+        deduplicated: true,
+      };
+    }
+
+    const [updated] = await tx
+      .update(workspaceWallets)
+      .set({
+        tokenBalance: sql`greatest(0, ${workspaceWallets.tokenBalance} + ${delta})`,
+        totalTokensGranted:
+          delta > 0
+            ? sql`${workspaceWallets.totalTokensGranted} + ${delta}`
+            : workspaceWallets.totalTokensGranted,
+        tokenPaused: sql`case when greatest(0, ${workspaceWallets.tokenBalance} + ${delta}) < ${costPerMsg} and ${policy.enabled} then true else false end`,
+        tokenPausedReason: sql`case when greatest(0, ${workspaceWallets.tokenBalance} + ${delta}) < ${costPerMsg} and ${policy.enabled} then ${`আপনার টোকেন/কয়েন শেষ হয়ে গেছে (প্রতি মেসেজে ${costPerMsg} কয়েন লাগে)।`} else null end`,
+        updatedAt: new Date(),
+      })
+      .where(eq(workspaceWallets.workspaceId, params.workspaceId))
+      .returning({
+        tokenBalance: workspaceWallets.tokenBalance,
+        tokenPaused: workspaceWallets.tokenPaused,
+      });
+
+    return {
+      ok: true,
+      tokenBalance: updated?.tokenBalance ?? wallet.tokenBalance,
+      tokenPaused: Boolean(updated?.tokenPaused),
+    };
+  });
 }
 
 /** Loads complete metering summary & recent ledger rows for a single workspace. */
@@ -393,6 +648,15 @@ export async function getWorkspaceMeteringSummary(workspaceId: string) {
         totalTopupBdt: "0.0000",
         meteringOverride: "inherit" as MeteringOverride,
         customRateMultiplier: "1.00",
+        tokenSystemOverride: "inherit" as MeteringOverride,
+        customTokensPerMessage: null as number | null,
+        effectiveTokenEnabled: false,
+        effectiveTokensPerMessage: 1,
+        tokenBalance: 0,
+        totalTokensGranted: 0,
+        totalTokensUsed: 0,
+        tokenPaused: false,
+        tokenPausedReason: null as string | null,
       },
       stats: {
         todayReplies: 0,
@@ -450,6 +714,7 @@ export async function getWorkspaceMeteringSummary(workspaceId: string) {
   ]);
 
   const override = (wallet?.meteringOverride as MeteringOverride) || "inherit";
+  const tokenPolicy = resolveStoreTokenPolicy(config, wallet);
 
   return {
     schemaReady: true,
@@ -461,6 +726,15 @@ export async function getWorkspaceMeteringSummary(workspaceId: string) {
       totalTopupBdt: String(wallet?.totalTopupBdt ?? "0.0000"),
       meteringOverride: override,
       customRateMultiplier: String(wallet?.customRateMultiplier ?? "1.00"),
+      tokenSystemOverride: ((wallet?.tokenSystemOverride as MeteringOverride) || "inherit"),
+      customTokensPerMessage: wallet?.customTokensPerMessage ?? null,
+      effectiveTokenEnabled: tokenPolicy.enabled,
+      effectiveTokensPerMessage: tokenPolicy.costPerMsg,
+      tokenBalance: wallet?.tokenBalance ?? 0,
+      totalTokensGranted: wallet?.totalTokensGranted ?? 0,
+      totalTokensUsed: wallet?.totalTokensUsed ?? 0,
+      tokenPaused: Boolean(wallet?.tokenPaused),
+      tokenPausedReason: wallet?.tokenPausedReason ?? null,
     },
     stats: {
       todayReplies: Number(todayChargeRows[0]?.replies ?? 0),
@@ -505,6 +779,15 @@ export async function getAdminMeteringOverview() {
       totalTopupBdt: String(w?.totalTopupBdt ?? config.freeStarterCreditBdt),
       meteringOverride: (w?.meteringOverride as MeteringOverride) || "inherit",
       customRateMultiplier: String(w?.customRateMultiplier ?? "1.00"),
+      tokenSystemOverride: ((w?.tokenSystemOverride as MeteringOverride) || "inherit"),
+      customTokensPerMessage: w?.customTokensPerMessage ?? null,
+      effectiveTokenEnabled: resolveStoreTokenPolicy(config, w).enabled,
+      effectiveTokensPerMessage: resolveStoreTokenPolicy(config, w).costPerMsg,
+      tokenBalance: w?.tokenBalance ?? config.starterTokens,
+      totalTokensGranted: w?.totalTokensGranted ?? config.starterTokens,
+      totalTokensUsed: w?.totalTokensUsed ?? 0,
+      tokenPaused: Boolean(w?.tokenPaused),
+      tokenPausedReason: w?.tokenPausedReason ?? null,
     };
   });
 

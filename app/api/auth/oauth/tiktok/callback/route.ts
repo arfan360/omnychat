@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleTikTokCallback } from "@/lib/social/oauth";
+import { getSession } from "@/lib/auth/session";
 
 export async function GET(request: NextRequest) {
   const reqUrl = new URL(request.url);
@@ -18,6 +19,13 @@ export async function GET(request: NextRequest) {
   if (!code || !state) {
     dest.searchParams.set("oauth", "error");
     dest.searchParams.set("message", "TikTok থেকে code বা state পাওয়া যায়নি।");
+    return NextResponse.redirect(dest);
+  }
+
+  const session = await getSession();
+  if (!session) {
+    dest.searchParams.set("oauth", "error");
+    dest.searchParams.set("message", "অনুগ্রহ করে প্রথমে লগইন করুন।");
     return NextResponse.redirect(dest);
   }
 

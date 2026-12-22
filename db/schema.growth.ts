@@ -45,6 +45,7 @@ export const subscriptionPayments = pgTable("subscription_payments", {
   trxId: text("trx_id").notNull(),
   idempotencyKey: text("idempotency_key").notNull(),
   status: text("status").notNull().default("pending"), // pending | approved | rejected
+  requestedTokens: integer("requested_tokens"),
   adminNote: text("admin_note"),
   decidedByEmail: text("decided_by_email"),
   decidedAt: timestamp("decided_at", { withTimezone: true }),
@@ -124,6 +125,15 @@ export const platformBillingConfig = pgTable("platform_billing_config", {
   freeStarterCreditBdt: numeric("free_starter_credit_bdt", { precision: 12, scale: 2 }).notNull().default("20.00"),
   chargeWhenOwnKey: boolean("charge_when_own_key").notNull().default(false),
   blockWhenZero: boolean("block_when_zero").notNull().default(false),
+  manualBkashNumber: text("manual_bkash_number").notNull().default(""),
+  manualNagadNumber: text("manual_nagad_number").notNull().default(""),
+  manualRocketNumber: text("manual_rocket_number").notNull().default(""),
+  manualBankInfo: text("manual_bank_info").notNull().default(""),
+  manualPaymentNote: text("manual_payment_note").notNull().default(""),
+  tokenSystemEnabled: boolean("token_system_enabled").notNull().default(false),
+  tokensPerMessage: integer("tokens_per_message").notNull().default(1),
+  starterTokens: integer("starter_tokens").notNull().default(1000),
+  tokensPerBdt: integer("tokens_per_bdt").notNull().default(10),
   updatedByEmail: text("updated_by_email"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -139,6 +149,13 @@ export const workspaceWallets = pgTable("workspace_wallets", {
   totalTopupBdt: numeric("total_topup_bdt", { precision: 12, scale: 4 }).notNull().default("20.0000"),
   meteringOverride: text("metering_override").notNull().default("inherit"), // inherit | on | off
   customRateMultiplier: numeric("custom_rate_multiplier", { precision: 6, scale: 2 }).notNull().default("1.00"),
+  tokenSystemOverride: text("token_system_override").notNull().default("inherit"), // inherit | on | off
+  customTokensPerMessage: integer("custom_tokens_per_message"), // null = global default
+  tokenBalance: integer("token_balance").notNull().default(1000),
+  totalTokensGranted: integer("total_tokens_granted").notNull().default(1000),
+  totalTokensUsed: integer("total_tokens_used").notNull().default(0),
+  tokenPaused: boolean("token_paused").notNull().default(false),
+  tokenPausedReason: text("token_paused_reason"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

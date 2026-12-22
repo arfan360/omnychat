@@ -164,6 +164,13 @@ export async function PUT(request: NextRequest) {
 }
 
 /**
+ * PATCH alias for UI compatibility (KnowledgeClient calls PATCH).
+ */
+export async function PATCH(request: NextRequest) {
+  return PUT(request);
+}
+
+/**
  * DELETE: Delete a knowledge item and clean up chunks
  */
 export async function DELETE(request: NextRequest) {

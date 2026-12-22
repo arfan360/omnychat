@@ -6,7 +6,9 @@ import { conversations, channels } from "@/db/schema.channels";
 import { aiCalls } from "@/db/schema.voice";
 import { knowledgeItems } from "@/db/schema.ai";
 import { broadcastCampaigns } from "@/db/schema.broadcast";
-import { eq } from "drizzle-orm";
+import { aiProviderKeys } from "@/db/schema.ai";
+import { getWorkspaceMeteringSummary } from "@/lib/billing/metering";
+import { and, eq } from "drizzle-orm";
 import Link from "next/link";
 import { WidgetCopyCard } from "./WidgetCopyCard";
 
@@ -19,14 +21,22 @@ export default async function DashboardPage() {
 
   const workspace = context.activeWorkspace;
 
-  // Counts
-  const [convs, callList, kItems, campaigns, channelList] = await Promise.all([
+  // Counts & live token/key status
+  const [convs, callList, kItems, campaigns, channelList, activeKeys, metering] = await Promise.all([
     db.select({ id: conversations.id }).from(conversations).where(eq(conversations.workspaceId, workspace.id)),
     db.select({ id: aiCalls.id }).from(aiCalls).where(eq(aiCalls.workspaceId, workspace.id)),
     db.select({ id: knowledgeItems.id }).from(knowledgeItems).where(eq(knowledgeItems.workspaceId, workspace.id)),
     db.select({ id: broadcastCampaigns.id }).from(broadcastCampaigns).where(eq(broadcastCampaigns.workspaceId, workspace.id)),
     db.select({ id: channels.id, channelType: channels.channelType, displayName: channels.displayName, status: channels.status }).from(channels).where(eq(channels.workspaceId, workspace.id)),
+    db.select({ id: aiProviderKeys.id }).from(aiProviderKeys).where(and(eq(aiProviderKeys.workspaceId, workspace.id), eq(aiProviderKeys.isActive, true))),
+    getWorkspaceMeteringSummary(workspace.id),
   ]);
+
+  const tokenOn = Boolean(metering.wallet.effectiveTokenEnabled ?? metering.config.tokenSystemEnabled);
+  const tokenCost = Math.max(1, metering.wallet.effectiveTokensPerMessage ?? metering.config.tokensPerMessage ?? 1);
+  const tokenBalance = metering.wallet.tokenBalance ?? 0;
+  const tokenExhausted = tokenOn && (Boolean(metering.wallet.tokenPaused) || tokenBalance < tokenCost);
+  const tokenLow = tokenOn && !tokenExhausted && tokenBalance < tokenCost * 10;
 
   return (
     <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-6">
@@ -85,6 +95,100 @@ export default async function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {/* Live Self-Service API Key Prompt (No Vercel needed!) */}
+      {activeKeys.length === 0 && (
+        <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-amber-900 dark:text-amber-200">
+            <p className="font-bold">🔑 আপনার নিজের AI API Key এখনো যুক্ত করা হয়নি</p>
+            <p className="mt-0.5 opacity-90">
+              Vercel বা সার্ভারে যাওয়ার কোনো দরকার নেই — সরাসরি Settings পাতা থেকেই Gemini, OpenAI, Groq বা OpenRouter কী ১ বক্সে পেস্ট করলেই অটোমেটিক চালু হয়ে যাবে।
+            </p>
+          </div>
+          <Link
+            href="/settings"
+            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 transition"
+          >
+            🔑 এখনই API কী যোগ করুন →
+          </Link>
+        </div>
+      )}
+
+      {/* Live Token Balance / Wallet Status Card */}
+      {tokenOn ? (
+        <Link
+          href="/billing"
+          className={`block rounded-2xl border p-4 transition shadow-xs ${
+            tokenExhausted
+              ? "border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40"
+              : tokenLow
+              ? "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30"
+              : "border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/20 hover:border-indigo-400"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-slate-600 dark:text-neutral-300 flex items-center gap-2">
+                <span>🎟️ AI টোকেন ব্যালেন্স</span>
+                {tokenExhausted && (
+                  <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
+                    অটো-বন্ধ — রিচার্জ করুন
+                  </span>
+                )}
+                {tokenLow && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
+                    প্রায় শেষ
+                  </span>
+                )}
+              </p>
+              <p
+                className={`text-2xl font-extrabold font-mono mt-1 ${
+                  tokenExhausted
+                    ? "text-rose-700 dark:text-rose-300"
+                    : tokenLow
+                    ? "text-amber-700 dark:text-amber-300"
+                    : "text-indigo-700 dark:text-indigo-300"
+                }`}
+              >
+                {tokenBalance.toLocaleString("en-US")} টোকেন
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-neutral-400 mt-0.5">
+                প্রতি মেসেজে {tokenCost} টোকেন · ব্যবহৃত: {(metering.wallet.totalTokensUsed ?? 0).toLocaleString("en-US")} · আরও ≈ {Math.floor(tokenBalance / tokenCost)}টি মেসেজ
+              </p>
+            </div>
+            <span className="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold shrink-0">
+              {tokenExhausted ? "💰 রিচার্জ অনুরোধ পাঠান →" : "বিলিং ও রিচার্জ →"}
+            </span>
+          </div>
+        </Link>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Link
+            href="/billing"
+            className="rounded-2xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:border-emerald-400 p-4 flex items-center justify-between transition"
+          >
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-neutral-400">💰 ওয়ালেট ব্যালেন্স</p>
+              <p className="text-lg font-extrabold font-mono text-emerald-700 dark:text-emerald-400">
+                ৳{Number(metering.wallet.balanceBdt ?? 0).toFixed(2)}
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">রিচার্জ →</span>
+          </Link>
+          <Link
+            href="/settings"
+            className="rounded-2xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:border-blue-400 p-4 flex items-center justify-between transition"
+          >
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-neutral-400">🔑 সংযুক্ত AI API Key</p>
+              <p className="text-lg font-extrabold font-mono text-slate-900 dark:text-white">
+                {activeKeys.length}টি সক্রিয়
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">ম্যানেজ করুন →</span>
+          </Link>
+        </div>
+      )}
 
       {/* Metrics Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">

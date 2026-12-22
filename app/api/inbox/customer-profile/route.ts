@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getSession } from "@/lib/auth/session";
-import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { conversations, contacts } from "@/db/schema.channels";
 import { orders, customerNotes } from "@/db/schema.ecommerce";
 import { and, eq, desc, or } from "drizzle-orm";
 import { calculateDeliverySuccessRate } from "@/lib/courier/steadfast";
+
+const NoteCreateSchema = z.object({
+  contactId: z.string().uuid(),
+  noteText: z.string().trim().min(1).max(2000),
+});
 
 export async function GET(req: NextRequest) {
   const session = await getSession();
@@ -15,9 +21,12 @@ export async function GET(req: NextRequest) {
   if (!context) return NextResponse.json({ error: "No workspace" }, { status: 400 });
 
   const wsId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, wsId, ["owner", "admin", "agent"]);
   const { searchParams } = new URL(req.url);
   const conversationId = searchParams.get("conversationId");
-  if (!conversationId) return NextResponse.json({ error: "Missing conversationId" }, { status: 400 });
+  if (!conversationId || !z.string().uuid().safeParse(conversationId).success) {
+    return NextResponse.json({ error: "Invalid conversationId" }, { status: 400 });
+  }
 
   const [conv] = await db
     .select({
@@ -86,8 +95,13 @@ export async function POST(req: NextRequest) {
   const context = await getActiveWorkspaceContext(session.userId);
   if (!context) return NextResponse.json({ error: "No workspace" }, { status: 400 });
 
-  const { contactId, noteText } = await req.json();
-  if (!contactId || !noteText) return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+  const workspaceId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin", "agent"]);
+
+  const rawBody = await req.json().catch(() => ({}));
+  const parsed = NoteCreateSchema.safeParse(rawBody);
+  if (!parsed.success) return NextResponse.json({ error: "Invalid contactId or noteText" }, { status: 400 });
+  const { contactId, noteText } = parsed.data;
 
   // Verify contact belongs to this workspace (prevents cross-tenant note injection)
   const [validContact] = await db

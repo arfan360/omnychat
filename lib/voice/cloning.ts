@@ -96,9 +96,10 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
   if (apiKey && params.voiceId && !params.voiceId.startsWith("owner_clone_") && !params.voiceId.startsWith("custom:") && params.voiceId !== "default") {
     try {
       const response = await fetch(
-        `https://api.elevenlabs.io/v1/text-to-speech/${params.voiceId}`,
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(params.voiceId)}`,
         {
           method: "POST",
+          signal: AbortSignal.timeout(12_000),
           headers: {
             "Content-Type": "application/json",
             "xi-api-key": apiKey,

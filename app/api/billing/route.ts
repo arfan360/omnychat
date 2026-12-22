@@ -12,8 +12,9 @@ import { getWorkspaceMeteringSummary } from "@/lib/billing/metering";
 import { getManualPaymentAccounts, getSslCommerzConfig } from "@/lib/billing/sslcommerz";
 
 const PaymentRequestSchema = z.object({
-  planSlug: z.enum(["pro", "enterprise", "wallet_topup"]),
-  amountBdt: z.number().min(50).max(50000).optional(),
+  planSlug: z.enum(["pro", "enterprise", "wallet_topup", "token_topup"]),
+  amountBdt: z.number().min(10).max(50000).optional(),
+  requestedTokens: z.number().int().min(1).max(10_000_000).optional(),
   paymentMethod: z.enum(["bkash", "nagad", "rocket", "bank", "sslcommerz", "stripe"]),
   senderNumber: z.string().trim().min(6).max(32),
   trxId: z.string().trim().min(4).max(64),
@@ -52,7 +53,14 @@ export async function GET() {
   ]);
 
   const sslCfg = getSslCommerzConfig();
-  const manualAccounts = getManualPaymentAccounts();
+  const envAccounts = getManualPaymentAccounts();
+  const manualAccounts = {
+    bkash: metering.config.manualBkashNumber || envAccounts.bkash,
+    nagad: metering.config.manualNagadNumber || envAccounts.nagad,
+    rocket: metering.config.manualRocketNumber || envAccounts.rocket,
+    bank: metering.config.manualBankInfo || envAccounts.bank,
+    note: metering.config.manualPaymentNote || "",
+  };
 
   return NextResponse.json({
     workspace: ws,
@@ -89,7 +97,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "সঠিক পেমেন্ট তথ্য, নম্বর এবং TrxID দিন।" }, { status: 400 });
   }
 
-  const { planSlug, amountBdt, paymentMethod, senderNumber, trxId, idempotencyKey } = parsed.data;
+  const { planSlug, amountBdt, requestedTokens, paymentMethod, senderNumber, trxId, idempotencyKey } = parsed.data;
   const workspaceId = context.activeWorkspace.id;
 
   // Idempotency guard — return existing record if retried
@@ -103,9 +111,9 @@ export async function POST(req: NextRequest) {
   }
 
   let finalAmountBdt = "";
-  if (planSlug === "wallet_topup") {
-    if (!amountBdt || amountBdt < 50) {
-      return NextResponse.json({ error: "ন্যূনতম ৳৫০ রিচার্জ করুন।" }, { status: 400 });
+  if (planSlug === "wallet_topup" || planSlug === "token_topup") {
+    if (!amountBdt || amountBdt < 10) {
+      return NextResponse.json({ error: "ন্যূনতম ৳১০ রিচার্জ করুন।" }, { status: 400 });
     }
     finalAmountBdt = amountBdt.toFixed(2);
   } else {
@@ -127,6 +135,7 @@ export async function POST(req: NextRequest) {
       requestedByEmail: session.email,
       planSlug,
       amountBdt: finalAmountBdt,
+      requestedTokens: requestedTokens ?? null,
       paymentMethod,
       senderNumber,
       trxId,

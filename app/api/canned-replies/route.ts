@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { and, desc, eq } from "drizzle-orm";
 import { getSession } from "@/lib/auth/session";
-import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { cannedReplies } from "@/db/schema.growth";
 import { invalidateWorkspaceCatalogCache } from "@/lib/ai/memory-cache";
@@ -33,6 +33,9 @@ export async function POST(req: NextRequest) {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const context = await getActiveWorkspaceContext(session.userId);
   if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
+
+  const workspaceId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin"]);
 
   const body = await req.json().catch(() => ({}));
   const parsed = CreateSchema.safeParse(body);
@@ -65,15 +68,22 @@ export async function DELETE(req: NextRequest) {
   const context = await getActiveWorkspaceContext(session.userId);
   if (!context) return NextResponse.json({ error: "No workspace" }, { status: 404 });
 
+  const workspaceId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin"]);
+
   const id = new URL(req.url).searchParams.get("id");
   if (!id || !z.string().uuid().safeParse(id).success) {
     return NextResponse.json({ error: "Invalid id" }, { status: 400 });
   }
 
-  await db
+  const deleted = await db
     .delete(cannedReplies)
-    .where(and(eq(cannedReplies.id, id), eq(cannedReplies.workspaceId, context.activeWorkspace.id)));
+    .where(and(eq(cannedReplies.id, id), eq(cannedReplies.workspaceId, workspaceId)))
+    .returning({ id: cannedReplies.id });
 
-  invalidateWorkspaceCatalogCache(context.activeWorkspace.id);
+  if (deleted.length === 0) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+  invalidateWorkspaceCatalogCache(workspaceId);
   return NextResponse.json({ success: true });
 }

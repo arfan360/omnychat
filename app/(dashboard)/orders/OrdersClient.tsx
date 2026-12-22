@@ -43,7 +43,7 @@ interface Props {
   workspaceId: string;
 }
 
-export default function OrdersClient({ initialOrders }: Props) {
+export default function OrdersClient({ initialOrders, workspaceId }: Props) {
   const router = useRouter();
   const [ordersList, setOrdersList] = useState<OrderRecord[]>(initialOrders);
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
@@ -62,15 +62,18 @@ export default function OrdersClient({ initialOrders }: Props) {
   const [newProductPrice, setNewProductPrice] = useState(1200);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Status Filter options
+  // Status Filter options (full pipeline including flagged, ready_to_ship, returned)
   const statusOptions = [
     { id: "all", label: "সকল অর্ডার", icon: "📑" },
     { id: "pending", label: "অপেক্ষমান (Pending)", icon: "⏳" },
     { id: "on_hold", label: "অন হোল্ড (On Hold)", icon: "⏸️" },
+    { id: "flagged", label: "ফ্ল্যাগড (Flagged)", icon: "🚩" },
     { id: "approved", label: "অনুমোদিত (Approved)", icon: "✅" },
     { id: "processing", label: "প্যাকিং হচ্ছে (Processing)", icon: "📦" },
+    { id: "ready_to_ship", label: "শিপিংয়ের জন্য তৈরি", icon: "🏷️" },
     { id: "in_transit", label: "কুরিয়ারে ট্রানজিটে (In-Transit)", icon: "🚚" },
     { id: "delivered", label: "ডেলিভার্ড (Delivered)", icon: "🎉" },
+    { id: "returned", label: "রিটার্ন (Returned)", icon: "↩️" },
     { id: "cancelled", label: "বাতিল (Cancelled)", icon: "❌" },
   ];
 
@@ -96,13 +99,20 @@ export default function OrdersClient({ initialOrders }: Props) {
     .filter((o) => o.status !== "cancelled" && o.status !== "returned")
     .reduce((acc, curr) => acc + Number(curr.totalAmount || 0), 0);
 
-  // 1-Click Courier Booking (Steadfast)
-  const handleBookCourier = async (orderId: string) => {
+  // 1-Click Courier Booking (Steadfast or Pathao)
+  const handleBookCourier = async (orderId: string, courier?: "steadfast" | "pathao") => {
     setBookingId(orderId);
     try {
-      const res = await fetch(`/api/orders/${orderId}/book-courier`, { method: "POST" });
+      const res = await fetch(`/api/orders/${orderId}/book-courier`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(courier ? { courier } : {}),
+      });
       const data = await res.json();
       if (data.success) {
+        if (data.demoMode) {
+          alert("⚠️ সতর্কতা: Steadfast লাইভ API কী সেট করা নেই — এটি ডেমো ট্র্যাকিং কোড!");
+        }
         setOrdersList((prev) =>
           prev.map((o) =>
             o.id === orderId
@@ -110,7 +120,7 @@ export default function OrdersClient({ initialOrders }: Props) {
                   ...o,
                   status: "in_transit",
                   courierTrackingCode: data.trackingCode,
-                  courierName: "steadfast",
+                  courierName: data.courierName || "steadfast",
                   courierStatus: "in_transit",
                 }
               : o
@@ -123,13 +133,15 @@ export default function OrdersClient({ initialOrders }: Props) {
                   ...curr,
                   status: "in_transit",
                   courierTrackingCode: data.trackingCode,
-                  courierName: "steadfast",
+                  courierName: data.courierName || "steadfast",
                   courierStatus: "in_transit",
                 }
               : null
           );
         }
         router.refresh();
+      } else if (data.error) {
+        alert(data.message || data.error);
       }
     } catch (e) {
       console.error("Courier booking error:", e);
@@ -160,6 +172,28 @@ export default function OrdersClient({ initialOrders }: Props) {
     }
   };
 
+  // Change Order Payment Status
+  const handleUpdatePaymentStatus = async (orderId: string, nextPaymentStatus: string) => {
+    try {
+      const res = await fetch(`/api/orders/${orderId}/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paymentStatus: nextPaymentStatus }),
+      });
+      if (res.ok) {
+        setOrdersList((prev) =>
+          prev.map((o) => (o.id === orderId ? { ...o, paymentStatus: nextPaymentStatus } : o))
+        );
+        if (viewOrder && viewOrder.id === orderId) {
+          setViewOrder((curr) => (curr ? { ...curr, paymentStatus: nextPaymentStatus } : null));
+        }
+        router.refresh();
+      }
+    } catch (e) {
+      console.error("Payment status update error:", e);
+    }
+  };
+
   // Manual Order Creation
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,6 +203,7 @@ export default function OrdersClient({ initialOrders }: Props) {
 
     setIsSubmitting(true);
     try {
+      const deliveryFee = newDeliveryCity === "Outside Dhaka" ? 130 : 70;
       const res = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -177,6 +212,7 @@ export default function OrdersClient({ initialOrders }: Props) {
           customerPhone: newCustomerPhone,
           deliveryAddress: newDeliveryAddress,
           deliveryCity: newDeliveryCity,
+          deliveryFee,
           channelType: "manual",
           items: [
             {
@@ -189,7 +225,8 @@ export default function OrdersClient({ initialOrders }: Props) {
       });
       const data = await res.json();
       if (data.success && data.order) {
-        setOrdersList((prev) => [data.order, ...prev]);
+        const normalizedOrder = { ...data.order, items: Array.isArray(data.order.items) ? data.order.items : [] };
+        setOrdersList((prev) => [normalizedOrder, ...prev]);
         setShowCreateModal(false);
         // Reset form
         setNewCustomerName("");
@@ -374,7 +411,15 @@ export default function OrdersClient({ initialOrders }: Props) {
 
                     <td className="py-3.5 px-4">
                       <p className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">৳{Number(ord.totalAmount).toLocaleString()}</p>
-                      <span className="text-[10px] text-neutral-400 block">ক্যাশ অন ডেলিভারি</span>
+                      <span className="text-[10px] text-neutral-400 block capitalize">
+                        {ord.paymentStatus === "collected" || ord.paymentStatus === "paid"
+                          ? "✅ পরিশোধিত"
+                          : ord.paymentStatus === "partial"
+                          ? "আংশিক অগ্রিম"
+                          : ord.paymentStatus === "refunded"
+                          ? "রিফান্ডেড"
+                          : "ক্যাশ অন ডেলিভারি"}
+                      </span>
                     </td>
 
                     <td className="py-3.5 px-4">
@@ -383,7 +428,13 @@ export default function OrdersClient({ initialOrders }: Props) {
                           <span className="font-mono font-semibold text-purple-600 dark:text-purple-400">
                             {ord.courierTrackingCode}
                           </span>
-                          <span className="text-[10px] text-neutral-400 block">Steadfast কুরিয়ার</span>
+                          <span className="text-[10px] text-neutral-400 block capitalize">
+                            {ord.courierName === "pathao"
+                              ? "Pathao কুরিয়ার"
+                              : ord.courierName === "redx"
+                              ? "RedX কুরিয়ার"
+                              : "Steadfast কুরিয়ার"}
+                          </span>
                         </div>
                       ) : (
                         <span className="text-neutral-400 text-[11px]">এখনো বুকিং হয়নি</span>
@@ -395,14 +446,23 @@ export default function OrdersClient({ initialOrders }: Props) {
                     </td>
 
                     <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
-                      {!ord.courierTrackingCode && ord.status !== "cancelled" && (
-                        <button
-                          onClick={() => handleBookCourier(ord.id)}
-                          disabled={bookingId === ord.id}
-                          className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-medium text-[11px] shadow-2xs transition cursor-pointer disabled:opacity-50"
-                        >
-                          {bookingId === ord.id ? "বুকিং হচ্ছে…" : "🚚 কুরিয়ারে বুক"}
-                        </button>
+                      {!ord.courierTrackingCode && ord.status !== "cancelled" && ord.status !== "delivered" && ord.status !== "returned" && (
+                        <>
+                          <button
+                            onClick={() => handleBookCourier(ord.id, "steadfast")}
+                            disabled={bookingId === ord.id}
+                            className="px-2 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-medium text-[11px] shadow-2xs transition cursor-pointer disabled:opacity-50"
+                          >
+                            {bookingId === ord.id ? "…" : "🚚 Steadfast"}
+                          </button>
+                          <button
+                            onClick={() => handleBookCourier(ord.id, "pathao")}
+                            disabled={bookingId === ord.id}
+                            className="px-2 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium text-[11px] shadow-2xs transition cursor-pointer disabled:opacity-50"
+                          >
+                            Pathao
+                          </button>
+                        </>
                       )}
 
                       <button
@@ -493,29 +553,56 @@ export default function OrdersClient({ initialOrders }: Props) {
               </div>
             </div>
 
-            {/* Status Changer Buttons */}
-            <div className="border-t border-neutral-100 dark:border-neutral-800 pt-3">
-              <p className="text-xs font-semibold text-neutral-400 mb-2">স্ট্যাটাস আপডেট করুন:</p>
-              <div className="flex flex-wrap gap-1.5 text-xs">
-                {["pending", "approved", "processing", "in_transit", "delivered", "cancelled"].map((st) => (
-                  <button
-                    key={st}
-                    onClick={() => handleUpdateStatus(viewOrder.id, st)}
-                    className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer capitalize ${
-                      viewOrder.status === st
-                        ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900 font-bold"
-                        : "bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-neutral-700 dark:text-neutral-300"
-                    }`}
-                  >
-                    {st.replace("_", " ")}
-                  </button>
-                ))}
+            {/* Status & Payment Changer Buttons */}
+            <div className="border-t border-neutral-100 dark:border-neutral-800 pt-3 space-y-3">
+              <div>
+                <p className="text-xs font-semibold text-neutral-400 mb-2">স্ট্যাটাস আপডেট করুন:</p>
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {["pending", "on_hold", "flagged", "approved", "processing", "ready_to_ship", "in_transit", "delivered", "returned", "cancelled"].map((st) => (
+                    <button
+                      key={st}
+                      onClick={() => handleUpdateStatus(viewOrder.id, st)}
+                      className={`px-3 py-1.5 rounded-lg font-medium transition cursor-pointer capitalize ${
+                        viewOrder.status === st
+                          ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900 font-bold"
+                          : "bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-neutral-700 dark:text-neutral-300"
+                      }`}
+                    >
+                      {st.replaceAll("_", " ")}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-neutral-400 mb-2">পেমেন্ট স্ট্যাটাস:</p>
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {[
+                    { id: "unpaid", label: "Unpaid (COD)" },
+                    { id: "due", label: "Payment Due" },
+                    { id: "partial", label: "Partial Advance" },
+                    { id: "collected", label: "Payment Collected" },
+                    { id: "paid", label: "Paid" },
+                    { id: "refunded", label: "Refunded" },
+                  ].map((ps) => (
+                    <button
+                      key={ps.id}
+                      onClick={() => handleUpdatePaymentStatus(viewOrder.id, ps.id)}
+                      className={`px-2.5 py-1 rounded-lg font-medium transition cursor-pointer ${
+                        viewOrder.paymentStatus === ps.id
+                          ? "bg-emerald-600 text-white font-bold"
+                          : "bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-neutral-700 dark:text-neutral-300"
+                      }`}
+                    >
+                      {ps.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
             <div className="flex items-center justify-between border-t border-neutral-100 dark:border-neutral-800 pt-3">
               <a
-                href={`/orders/track/${viewOrder.orderNumber}`}
+                href={`/orders/track/${viewOrder.orderNumber}?ws=${workspaceId}`}
                 target="_blank"
                 rel="noreferrer"
                 className="text-xs text-blue-600 hover:underline flex items-center gap-1 font-semibold"

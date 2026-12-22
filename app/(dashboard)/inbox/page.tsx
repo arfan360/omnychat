@@ -35,6 +35,7 @@ export default async function InboxPage({
     db
       .select({
         id: conversations.id,
+        status: conversations.status,
         mode: conversations.mode,
         lastMessageAt: conversations.lastMessageAt,
         assignedAgentUserId: conversations.assignedAgentUserId,
@@ -63,6 +64,7 @@ export default async function InboxPage({
 
   const formattedConversations: ConversationItem[] = rawRows.map((r) => ({
     id: r.id,
+    status: r.status as "open" | "pending" | "resolved",
     mode: r.mode as "ai" | "human" | "ai_and_human" | "paused",
     lastMessageAt: r.lastMessageAt.toISOString(),
     assignedAgentUserId: r.assignedAgentUserId,

@@ -41,7 +41,11 @@ function getAppCredentials() {
 }
 
 function getSigningKey(): string {
-  return process.env.SESSION_SECRET || process.env.ENCRYPTION_MASTER_KEY || "omnichat-fallback-oauth-secret";
+  const key = process.env.SESSION_SECRET || process.env.ENCRYPTION_MASTER_KEY;
+  if (!key || key.trim().length < 16) {
+    throw new Error("SESSION_SECRET or ENCRYPTION_MASTER_KEY must be configured for Meta OAuth state signing.");
+  }
+  return key;
 }
 
 /**
@@ -74,10 +78,15 @@ export function verifyOAuthState(state: string): MetaOAuthState | null {
     }
 
     const payload = JSON.parse(Buffer.from(data, "base64url").toString("utf8")) as MetaOAuthState;
-    // Expire state after 15 minutes
-    if (Date.now() - payload.timestamp > 15 * 60 * 1000) {
+    // Reject missing, non-finite, future (>60s skew), or expired (>15 min) timestamps
+    if (typeof payload.timestamp !== "number" || !Number.isFinite(payload.timestamp)) {
       return null;
     }
+    const ageMs = Date.now() - payload.timestamp;
+    if (ageMs < -60_000 || ageMs > 15 * 60 * 1000) {
+      return null;
+    }
+    if (!payload.workspaceId || !payload.userId) return null;
     return payload;
   } catch {
     return null;
@@ -105,6 +114,8 @@ export function getMetaAuthDialogUrl(
     "pages_show_list",
     "pages_messaging",
     "pages_manage_metadata",
+    "pages_read_engagement",
+    "pages_manage_engagement",
     "instagram_basic",
     "instagram_manage_messages",
     "public_profile",
@@ -165,9 +176,15 @@ export async function exchangeMetaCodeForAccounts(code: string): Promise<{
     upgradeUrl.searchParams.set("client_secret", appSecret);
     upgradeUrl.searchParams.set("fb_exchange_token", shortLivedToken);
 
-    const upgradeRes = await fetch(upgradeUrl.toString(), { method: "GET" });
-    const upgradeData = await upgradeRes.json();
-    const longLivedToken = upgradeData.access_token || shortLivedToken;
+    const upgradeRes = await fetch(upgradeUrl.toString(), { method: "GET", signal: AbortSignal.timeout(15_000) });
+    const upgradeData = await upgradeRes.json().catch(() => ({}));
+    if (!upgradeRes.ok || !upgradeData.access_token) {
+      return {
+        ok: false,
+        error: upgradeData?.error?.message || `Failed to upgrade Meta token to long-lived (${upgradeRes.status})`,
+      };
+    }
+    const longLivedToken = upgradeData.access_token;
 
     // 3. Fetch managed Facebook Pages & linked Instagram Accounts
     const accountsUrl = new URL("https://graph.facebook.com/v21.0/me/accounts");

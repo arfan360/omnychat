@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getSession } from "@/lib/auth/session";
-import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { orders } from "@/db/schema.ecommerce";
 import { messages } from "@/db/schema.channels";
@@ -8,6 +9,7 @@ import { and, eq } from "drizzle-orm";
 import { createSteadfastOrder } from "@/lib/courier/steadfast";
 import { createPathaoOrder, type PathaoCredentials } from "@/lib/courier/pathao";
 import { getLogisticsCredentials } from "@/lib/courier/workspace-integrations";
+import { sendOutboundConversationMessage } from "@/lib/messaging/outbound";
 
 export async function POST(
   req: NextRequest,
@@ -20,7 +22,11 @@ export async function POST(
   if (!context) return NextResponse.json({ error: "No workspace" }, { status: 400 });
 
   const workspaceId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, workspaceId, ["owner", "admin", "agent"]);
   const { id } = await params;
+  if (!z.string().uuid().safeParse(id).success) {
+    return NextResponse.json({ error: "Invalid order ID" }, { status: 400 });
+  }
   const body = (await req.json().catch(() => ({}))) as { courier?: "steadfast" | "pathao" };
 
   const [order] = await db
@@ -30,6 +36,15 @@ export async function POST(
     .limit(1);
 
   if (!order) return NextResponse.json({ error: "Order not found" }, { status: 404 });
+  if (order.status === "cancelled" || order.status === "delivered" || order.status === "returned") {
+    return NextResponse.json({ error: `Cannot book courier for a ${order.status} order.` }, { status: 409 });
+  }
+  if (order.courierTrackingCode) {
+    return NextResponse.json(
+      { error: `Already booked with ${order.courierName || "courier"} (${order.courierTrackingCode}).` },
+      { status: 409 }
+    );
+  }
 
   try {
     const [steadfastCreds, pathaoCreds] = await Promise.all([
@@ -104,16 +119,27 @@ export async function POST(
       })
       .where(and(eq(orders.id, id), eq(orders.workspaceId, workspaceId)));
 
-    // If linked to an inbox conversation, notify customer in chat
+    // If linked to an inbox conversation, actually dispatch tracking notification to customer channel
+    let trackingNotified = false;
     if (order.conversationId) {
       const courierLabel = courierName === "pathao" ? "Pathao" : "Steadfast";
-      const trackingMsg = `🚚 সুখবর! আপনার অর্ডারটি #${order.orderNumber} কুরিয়ারে (${courierLabel}) হস্তান্তর করা হয়েছে।\n\n📌 ট্র্যাকিং কোড: ${trackingCode}\n🔗 লাইভ ট্র্যাকিং লিংক: /orders/track/${order.orderNumber}\n\nডেলিভারি ম্যান দ্রুতই আপনার সাথে যোগাযোগ করবেন 😊`;
+      const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/$/, "");
+      const trackLink = appUrl
+        ? `${appUrl}/orders/track/${order.orderNumber}?ws=${workspaceId}`
+        : `/orders/track/${order.orderNumber}?ws=${workspaceId}`;
+      const trackingMsg = `🚚 সুখবর! আপনার অর্ডারটি #${order.orderNumber} কুরিয়ারে (${courierLabel}) হস্তান্তর করা হয়েছে।\n\n📌 ট্র্যাকিং কোড: ${trackingCode}\n🔗 লাইভ ট্র্যাকিং লিংক: ${trackLink}\n\nডেলিভারি ম্যান দ্রুতই আপনার সাথে যোগাযোগ করবেন 😊`;
+
+      const sent = await sendOutboundConversationMessage(workspaceId, order.conversationId, trackingMsg).catch(() => ({
+        ok: false as const,
+      }));
+      trackingNotified = sent.ok;
 
       await db.insert(messages).values({
         workspaceId,
         conversationId: order.conversationId,
         senderType: "system",
         content: trackingMsg,
+        deliveryStatus: sent.ok ? "delivered" : "failed",
       });
     }
 
@@ -124,6 +150,7 @@ export async function POST(
       consignmentId,
       status: "in_transit",
       demoMode: isDemoMode,
+      trackingNotified,
     });
   } catch (err) {
     return NextResponse.json(

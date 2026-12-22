@@ -6,6 +6,7 @@ import { useState, useEffect } from "react";
 import { useLocale } from "@/app/providers";
 import { ThemeLocaleToggle } from "./ThemeLocaleToggle";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { NotificationBell } from "./NotificationBell";
 import type { DictionaryKey } from "@/lib/i18n/dictionary";
 
 function NavIcon({ name, className = "w-4 h-4 shrink-0" }: { name: string; className?: string }) {
@@ -83,10 +84,24 @@ const NAV_GROUPS: Array<{
     titleEn: "Sales & CRM",
     items: [
       { href: "/orders", labelKey: "nav_orders", icon: "orders" },
+      { href: "/tickets", labelKey: "nav_tickets", icon: "approvals" },
       { href: "/leads", labelKey: "nav_leads", icon: "leads" },
+      { href: "/bookings", labelKey: "nav_bookings", icon: "activity" },
+      { href: "/suppliers", labelKey: "nav_suppliers", icon: "apps" },
+      { href: "/resellers", labelKey: "nav_resellers", icon: "leads" },
+      { href: "/profit", labelKey: "nav_profit", icon: "analytics" },
       { href: "/automations", labelKey: "nav_automations", icon: "flow" },
       { href: "/broadcast", labelKey: "nav_broadcast", icon: "broadcast" },
       { href: "/sms-accounting", labelKey: "nav_sms_accounting", icon: "sms" },
+    ],
+  },
+  {
+    titleBn: "ক্রিয়েটর ও স্টুডিও",
+    titleEn: "Creator Studios",
+    items: [
+      { href: "/social-hub", labelKey: "nav_social_hub", icon: "channels" },
+      { href: "/video-studio", labelKey: "nav_video_studio", icon: "voice" },
+      { href: "/web-studio", labelKey: "nav_web_studio", icon: "terminal" },
     ],
   },
   {
@@ -94,6 +109,9 @@ const NAV_GROUPS: Array<{
     titleEn: "AI & Voice",
     items: [
       { href: "/knowledge", labelKey: "nav_knowledge", icon: "knowledge" },
+      { href: "/supervisor", labelKey: "nav_supervisor", icon: "agents" },
+      { href: "/smart-ops", labelKey: "nav_smart_ops", icon: "approvals" },
+      { href: "/agent-desk", labelKey: "nav_agent_desk", icon: "terminal" },
       { href: "/agents", labelKey: "nav_agents", icon: "agents" },
       { href: "/voice", labelKey: "nav_voice", icon: "voice" },
       { href: "/phone-numbers", labelKey: "nav_phone_numbers", icon: "phone" },
@@ -111,6 +129,7 @@ const NAV_GROUPS: Array<{
       { href: "/activity", labelKey: "nav_activity", icon: "activity" },
       { href: "/branding", labelKey: "nav_branding", icon: "palette" },
       { href: "/billing", labelKey: "nav_billing", icon: "card" },
+      { href: "/feature-requests", labelKey: "nav_feature_requests", icon: "flow" },
       { href: "/settings", labelKey: "nav_settings", icon: "settings" },
     ],
   },
@@ -177,6 +196,10 @@ export function DesktopSidebar() {
 
           <div className="px-1">
             <ThemeLocaleToggle />
+          </div>
+
+          <div className="px-1">
+            <NotificationBell />
           </div>
         </>
       )}
@@ -274,6 +297,7 @@ export function MobileHeader() {
           <span className="text-sm font-bold text-slate-900 dark:text-white">Omnichat</span>
         </div>
         <div className="flex items-center gap-1.5">
+          <NotificationBell compact />
           <InstallAppButton />
           <ThemeLocaleToggle compact />
         </div>

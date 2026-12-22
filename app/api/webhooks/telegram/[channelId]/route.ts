@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { channels, contacts, conversations, messages } from "@/db/schema.channels";
 import { aiAgents } from "@/db/schema.ai";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { getTelegramCredentials } from "@/lib/telegram/client";
 import { verifyTelegramSecretToken } from "@/lib/telegram/webhook-verify";
 import { enqueueMessageProcessing } from "@/lib/queue/events";
@@ -80,6 +80,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ received: true });
   }
 
+  const extMsgId: string | null = message.message_id?.toString() ?? null;
+  if (extMsgId) {
+    const [dup] = await db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(and(eq(messages.workspaceId, channel.workspaceId), eq(messages.externalMessageId, extMsgId)))
+      .limit(1);
+    if (dup) return NextResponse.json({ received: true });
+  }
+
   const [contact] = await db
     .insert(contacts)
     .values({
@@ -95,17 +105,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     .returning({ id: contacts.id });
   if (!contact) return NextResponse.json({ received: true });
 
+  // Find latest conversation for this contact; auto-reopen if resolved
   const [existing] = await db
-    .select({ id: conversations.id, mode: conversations.mode })
+    .select({ id: conversations.id, mode: conversations.mode, status: conversations.status })
     .from(conversations)
     .where(
       and(
         eq(conversations.workspaceId, channel.workspaceId),
         eq(conversations.channelId, channel.id),
-        eq(conversations.contactId, contact.id),
-        eq(conversations.status, "open")
+        eq(conversations.contactId, contact.id)
       )
     )
+    .orderBy(desc(conversations.lastMessageAt))
     .limit(1);
 
   let conversationId = existing?.id;
@@ -118,6 +129,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .returning({ id: conversations.id, mode: conversations.mode });
     conversationId = created?.id;
     mode = created?.mode ?? "ai";
+  } else if (existing?.status === "resolved") {
+    await db
+      .update(conversations)
+      .set({ status: "open", snoozeUntil: null })
+      .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, channel.workspaceId)));
   }
   if (!conversationId) return NextResponse.json({ received: true });
 
@@ -127,17 +143,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     senderType: "customer",
     content: text,
     attachments,
-    externalMessageId: message.message_id?.toString() ?? null,
+    externalMessageId: extMsgId,
   });
 
-  await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
-
-  // Dot (.) Quick Human Takeover Toggle (matches Facebook & WhatsApp)
-  if (text.trim() === ".") {
-    const nextMode = mode === "ai" ? "human" : "ai";
-    await db.update(conversations).set({ mode: nextMode }).where(eq(conversations.id, conversationId));
-    return NextResponse.json({ received: true });
-  }
+  await db
+    .update(conversations)
+    .set({ lastMessageAt: new Date() })
+    .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, channel.workspaceId)));
 
   if (channel.aiReplyEnabled && mode !== "human" && mode !== "paused") {
     const [agent] = await db

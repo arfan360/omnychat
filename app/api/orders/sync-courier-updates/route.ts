@@ -7,10 +7,12 @@ import { orders } from "@/db/schema.ecommerce";
 import { messages } from "@/db/schema.channels";
 import { pendingAiActions } from "@/db/schema.connected-apps";
 import { getSteadfastDeliveryStatus } from "@/lib/courier/steadfast";
+import { getPathaoOrderStatus, type PathaoCredentials } from "@/lib/courier/pathao";
 import { getLogisticsCredentials } from "@/lib/courier/workspace-integrations";
 import { getRiskRuleConfig } from "@/lib/ecommerce/risk-rules";
 import { sendOutboundConversationMessage } from "@/lib/messaging/outbound";
 import { sendCleanPurchaseToMetaCapi } from "@/lib/meta/capi";
+import { restockOrderItems } from "@/lib/ecommerce/orders";
 
 export const runtime = "nodejs";
 
@@ -39,15 +41,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "workspaceId required for cron sync" }, { status: 400 });
   }
 
-  const creds = (await getLogisticsCredentials(targetWorkspaceId, "courier_steadfast")) as {
-    apiKey?: string;
-    secretKey?: string;
-  } | null;
-  if (!creds?.apiKey || !creds?.secretKey) {
+  const [steadfastCreds, pathaoCreds] = await Promise.all([
+    getLogisticsCredentials<{ apiKey?: string; secretKey?: string }>(targetWorkspaceId, "courier_steadfast"),
+    getLogisticsCredentials<PathaoCredentials>(targetWorkspaceId, "courier_pathao"),
+  ]);
+
+  const hasSteadfast = Boolean(steadfastCreds?.apiKey && steadfastCreds?.secretKey && !steadfastCreds.apiKey.includes("placeholder"));
+  const hasPathao = Boolean(pathaoCreds?.clientId && pathaoCreds?.clientSecret && pathaoCreds?.username && pathaoCreds?.password);
+
+  if (!hasSteadfast && !hasPathao) {
     return NextResponse.json({
       ok: true,
       skipped: true,
-      message: "Steadfast API যুক্ত না থাকায় লাইভ সিঙ্ক স্কিপ করা হয়েছে।",
+      message: "Steadfast/Pathao API যুক্ত না থাকায় লাইভ সিঙ্ক স্কিপ করা হয়েছে।",
       checked: 0,
       updated: 0,
       notified: 0,
@@ -76,36 +82,55 @@ export async function POST(req: NextRequest) {
   for (const ord of activeOrders) {
     if (!ord.courierTrackingCode) continue;
     try {
-      const live = await getSteadfastDeliveryStatus(
-        { apiKey: creds.apiKey, secretKey: creds.secretKey },
-        ord.courierTrackingCode
-      );
-      const rawStatus = String(live?.delivery_status || "").toLowerCase();
-      if (!rawStatus) continue;
+      let rawStatus = "";
+      let courierStatusLabel = "";
+      if (ord.courierName === "pathao" && hasPathao && pathaoCreds) {
+        const pStatus = await getPathaoOrderStatus(pathaoCreds, ord.courierTrackingCode);
+        rawStatus = String(pStatus.status || "").toLowerCase();
+        courierStatusLabel = pStatus.status || rawStatus;
+      } else if (hasSteadfast && steadfastCreds?.apiKey && steadfastCreds?.secretKey) {
+        const live = await getSteadfastDeliveryStatus(
+          { apiKey: steadfastCreds.apiKey, secretKey: steadfastCreds.secretKey },
+          ord.courierTrackingCode
+        );
+        rawStatus = String(live?.delivery_status || "").toLowerCase();
+        courierStatusLabel = live?.delivery_status || rawStatus;
+      }
+      if (!rawStatus || rawStatus === "unknown") continue;
 
       let nextStatus = ord.status;
       if (rawStatus.includes("delivered") && !rawStatus.includes("partial")) {
         nextStatus = "delivered";
       } else if (rawStatus.includes("cancel") || rawStatus.includes("return")) {
         nextStatus = rawStatus.includes("return") ? "returned" : "cancelled";
-      } else if (rawStatus.includes("in_review") || rawStatus.includes("transit") || rawStatus.includes("pending")) {
+      } else if (rawStatus.includes("transit") || rawStatus.includes("pickup") || rawStatus.includes("dispatched")) {
         nextStatus = "in_transit";
       }
 
-      if (nextStatus === ord.status && live.delivery_status === ord.courierStatus) continue;
+      if (nextStatus === ord.status && courierStatusLabel === ord.courierStatus) continue;
 
       await db
         .update(orders)
         .set({
           status: nextStatus,
-          courierStatus: live.delivery_status,
+          courierStatus: courierStatusLabel,
           updatedAt: new Date(),
         })
         .where(and(eq(orders.id, ord.id), eq(orders.workspaceId, targetWorkspaceId)));
       updated++;
 
+      if (
+        (nextStatus === "cancelled" || nextStatus === "returned") &&
+        ord.status !== "cancelled" &&
+        ord.status !== "returned"
+      ) {
+        await restockOrderItems(targetWorkspaceId, ord.id).catch(() => {});
+      }
+
       if (nextStatus === "in_transit" && ord.status !== "in_transit" && ord.conversationId && cfg.autoCourierNotifyInTransit) {
-        const trackLink = appUrl ? `${appUrl}/orders/track/${ord.orderNumber}` : `/orders/track/${ord.orderNumber}`;
+        const trackLink = appUrl
+          ? `${appUrl}/orders/track/${ord.orderNumber}?ws=${targetWorkspaceId}`
+          : `/orders/track/${ord.orderNumber}?ws=${targetWorkspaceId}`;
         const transitText = `🚚 সুখবর ${ord.customerName}! আপনার অর্ডার #${ord.orderNumber} কুরিয়ারে পাঠানো হয়েছে।\nলাইভ ট্র্যাকিং: ${trackLink}`;
         const sent = await sendOutboundConversationMessage(targetWorkspaceId, ord.conversationId, transitText).catch(() => ({
           ok: false as const,

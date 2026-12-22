@@ -64,11 +64,47 @@ export async function getMetaCapiSummary(workspaceId: string): Promise<{
   }
 }
 
-export async function saveMetaCapiConfig(workspaceId: string, cfg: MetaCapiConfig) {
+export async function saveMetaCapiConfig(
+  workspaceId: string,
+  cfg: Omit<MetaCapiConfig, "accessToken"> & { accessToken?: string }
+) {
+  let effectiveToken = (cfg.accessToken || "").trim();
+  if (!effectiveToken) {
+    // Preserve existing encrypted accessToken when updating pixelId/enabled/testEventCode
+    const [existingRow] = await withTenantContext(workspaceId, (tx) =>
+      tx
+        .select({
+          encryptedCredentials: connectedApps.encryptedCredentials,
+          credentialsIv: connectedApps.credentialsIv,
+          credentialsTag: connectedApps.credentialsTag,
+        })
+        .from(connectedApps)
+        .where(and(eq(connectedApps.workspaceId, workspaceId), eq(connectedApps.appType, "meta_capi")))
+        .limit(1)
+    );
+    if (existingRow?.encryptedCredentials && existingRow.credentialsIv && existingRow.credentialsTag) {
+      try {
+        const prev = JSON.parse(
+          decryptSecret({
+            ciphertext: existingRow.encryptedCredentials,
+            iv: existingRow.credentialsIv,
+            tag: existingRow.credentialsTag,
+          })
+        ) as MetaCapiConfig;
+        effectiveToken = (prev.accessToken || "").trim();
+      } catch {
+        // leave empty to trigger clear error below
+      }
+    }
+  }
+  if (!effectiveToken || effectiveToken.length < 10) {
+    throw new Error("Meta CAPI Access Token প্রয়োজন (প্রথমবার সেট করার সময় দিন)।");
+  }
+
   const enc = encryptSecret(
     JSON.stringify({
       pixelId: cfg.pixelId.trim(),
-      accessToken: cfg.accessToken.trim(),
+      accessToken: effectiveToken,
       testEventCode: cfg.testEventCode?.trim() || "",
       enabled: cfg.enabled,
     })

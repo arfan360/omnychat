@@ -1,17 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { requireSuperAdmin } from "@/lib/auth/super-admin";
 import { db } from "@/db";
 import { workspaces } from "@/db/schema.core";
 import { subscriptionPayments } from "@/db/schema.growth";
+import { notifications } from "@/db/schema.v4";
 import { logSuperAdminAudit } from "@/lib/auth/platform-permissions";
-import { adjustWorkspaceWallet } from "@/lib/billing/metering";
+import {
+  adjustWorkspaceTokens,
+  adjustWorkspaceWallet,
+  getPlatformBillingConfig,
+} from "@/lib/billing/metering";
 
 const DecidePaymentSchema = z.object({
   paymentId: z.string().uuid(),
   decision: z.enum(["approved", "rejected"]),
-  adminNote: z.string().max(400).optional(),
+  adminNote: z.string().trim().max(400).optional(),
+  grantTokens: z.number().int().min(0).max(10_000_000).optional(),
 });
 
 /**
@@ -33,6 +39,7 @@ export async function GET(req: NextRequest) {
       requestedByEmail: subscriptionPayments.requestedByEmail,
       planSlug: subscriptionPayments.planSlug,
       amountBdt: subscriptionPayments.amountBdt,
+      requestedTokens: subscriptionPayments.requestedTokens,
       paymentMethod: subscriptionPayments.paymentMethod,
       senderNumber: subscriptionPayments.senderNumber,
       trxId: subscriptionPayments.trxId,
@@ -64,7 +71,15 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Invalid decision payload" }, { status: 400 });
   }
 
-  const { paymentId, decision, adminNote } = parsed.data;
+  const { paymentId, decision, adminNote, grantTokens } = parsed.data;
+
+  // Enforce mandatory rejection reason so merchant always knows WHY their payment was rejected
+  if (decision === "rejected" && (!adminNote || adminNote.trim().length < 3)) {
+    return NextResponse.json(
+      { error: "বাতিল করার কারণ লিখুন (কমপক্ষে ৩ অক্ষর) — এটি মার্চেন্টের কাছে মেসেজ হিসেবে যাবে।" },
+      { status: 400 }
+    );
+  }
 
   const [payment] = await db
     .select({
@@ -73,6 +88,7 @@ export async function PATCH(req: NextRequest) {
       workspaceName: workspaces.name,
       planSlug: subscriptionPayments.planSlug,
       amountBdt: subscriptionPayments.amountBdt,
+      requestedTokens: subscriptionPayments.requestedTokens,
       trxId: subscriptionPayments.trxId,
       status: subscriptionPayments.status,
     })
@@ -85,7 +101,11 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Payment not found" }, { status: 404 });
   }
 
-  await db
+  if (payment.status !== "pending") {
+    return NextResponse.json({ error: `Payment already ${payment.status}` }, { status: 409 });
+  }
+
+  const transitioned = await db
     .update(subscriptionPayments)
     .set({
       status: decision,
@@ -93,23 +113,72 @@ export async function PATCH(req: NextRequest) {
       decidedByEmail: admin.email,
       decidedAt: new Date(),
     })
-    .where(eq(subscriptionPayments.id, paymentId));
+    .where(and(eq(subscriptionPayments.id, paymentId), eq(subscriptionPayments.status, "pending")))
+    .returning({ id: subscriptionPayments.id });
+
+  if (transitioned.length === 0) {
+    return NextResponse.json({ error: "Payment was already decided concurrently" }, { status: 409 });
+  }
 
   if (decision === "approved") {
-    if (payment.planSlug === "wallet_topup") {
-      await adjustWorkspaceWallet({
-        workspaceId: payment.workspaceId,
-        amountBdt: Number(payment.amountBdt),
-        entryType: "topup",
-        note: `ওয়ালেট রিচার্জ অনুমোদিত (TrxID: ${payment.trxId})`,
-        idempotencyKey: `payment:${payment.id}`,
-      });
+    const { config } = await getPlatformBillingConfig();
+    const tokensToGrant =
+      typeof grantTokens === "number" && grantTokens >= 0
+        ? grantTokens
+        : payment.requestedTokens && payment.requestedTokens > 0
+        ? payment.requestedTokens
+        : config.tokenSystemEnabled
+        ? Math.round(Number(payment.amountBdt) * config.tokensPerBdt)
+        : 0;
+
+    if (payment.planSlug === "wallet_topup" || payment.planSlug === "token_topup") {
+      if (payment.planSlug === "wallet_topup") {
+        await adjustWorkspaceWallet({
+          workspaceId: payment.workspaceId,
+          amountBdt: Number(payment.amountBdt),
+          entryType: "topup",
+          note: `ওয়ালেট রিচার্জ অনুমোদিত (TrxID: ${payment.trxId})`,
+          idempotencyKey: `payment:${payment.id}`,
+        });
+      }
+      if (tokensToGrant > 0) {
+        await adjustWorkspaceTokens({
+          workspaceId: payment.workspaceId,
+          tokensDelta: tokensToGrant,
+          note: `রিচার্জ অনুমোদিত (+${tokensToGrant} টোকেন, TrxID: ${payment.trxId}) — AI অটো-চালু!`,
+          idempotencyKey: `payment_tokens:${payment.id}`,
+        });
+      }
     } else {
       await db
         .update(workspaces)
         .set({ plan: payment.planSlug, status: "active", updatedAt: new Date() })
         .where(eq(workspaces.id, payment.workspaceId));
+      if (tokensToGrant > 0) {
+        await adjustWorkspaceTokens({
+          workspaceId: payment.workspaceId,
+          tokensDelta: tokensToGrant,
+          note: `${payment.planSlug.toUpperCase()} প্ল্যান অনুমোদিত (+${tokensToGrant} টোকেন)`,
+          idempotencyKey: `payment_tokens:${payment.id}`,
+        });
+      }
     }
+
+    await db.insert(notifications).values({
+      workspaceId: payment.workspaceId,
+      type: "payment_approved",
+      title: "✅ পেমেন্ট অনুমোদিত হয়েছে!",
+      body: `আপনার ৳${payment.amountBdt} পেমেন্ট (TrxID: ${payment.trxId}) অনুমোদিত হয়েছে${tokensToGrant > 0 ? ` এবং +${tokensToGrant} টোকেন যোগ হয়ে AI স্বয়ংক্রিয়ভাবে চালু হয়েছে` : ""}।${adminNote ? ` নোট: ${adminNote}` : ""}`,
+      linkUrl: "/billing",
+    }).catch(() => {});
+  } else {
+    await db.insert(notifications).values({
+      workspaceId: payment.workspaceId,
+      type: "payment_rejected",
+      title: "❌ পেমেন্ট অনুরোধ প্রত্যাখ্যাত হয়েছে",
+      body: `আপনার ৳${payment.amountBdt} পেমেন্ট (TrxID: ${payment.trxId}) বাতিল করা হয়েছে। কারণ: ${adminNote}`,
+      linkUrl: "/billing",
+    }).catch(() => {});
   }
 
   await logSuperAdminAudit({

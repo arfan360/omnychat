@@ -7,6 +7,8 @@ import { eq, desc, inArray } from "drizzle-orm";
 import OrdersClient from "./OrdersClient";
 import CourierIntegrationsCard from "./CourierIntegrationsCard";
 import GrowthControlsCard from "./GrowthControlsCard";
+import FraudCheckerCard from "./FraudCheckerCard";
+import CouponsManagerCard from "./CouponsManagerCard";
 
 export default async function OrdersPage() {
   const session = await getSession();
@@ -78,6 +80,8 @@ export default async function OrdersPage() {
       </div>
 
       <div className="space-y-2.5">
+        <FraudCheckerCard />
+        <CouponsManagerCard />
         <GrowthControlsCard />
         <CourierIntegrationsCard />
       </div>

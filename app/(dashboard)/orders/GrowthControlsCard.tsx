@@ -108,7 +108,7 @@ export default function GrowthControlsCard() {
 
   const saveCapi = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pixelId.trim() || !accessToken.trim()) return;
+    if (!pixelId.trim() || (!capi?.configured && !accessToken.trim())) return;
     setSaving("capi");
     setToast(null);
     try {
@@ -118,7 +118,7 @@ export default function GrowthControlsCard() {
         body: JSON.stringify({
           section: "capi",
           pixelId: pixelId.trim(),
-          accessToken: accessToken.trim(),
+          ...(accessToken.trim() ? { accessToken: accessToken.trim() } : {}),
           testEventCode: testCode.trim() || undefined,
           enabled: capiEnabled,
         }),
@@ -298,11 +298,11 @@ export default function GrowthControlsCard() {
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 text-xs font-mono"
               />
               <input
-                required
+                required={!capi?.configured}
                 type="password"
                 value={accessToken}
                 onChange={(e) => setAccessToken(e.target.value)}
-                placeholder={capi?.configured ? "নতুন CAPI Token (আপডেট করতে)" : "CAPI Access Token"}
+                placeholder={capi?.configured ? "নতুন CAPI Token (ঐচ্ছিক)" : "CAPI Access Token"}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-950 text-xs font-mono"
               />
               <input

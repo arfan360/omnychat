@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getSession } from "@/lib/auth/session";
-import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { orders, orderItems } from "@/db/schema.ecommerce";
 import { and, eq, desc, inArray } from "drizzle-orm";
 import { createDirectOrder } from "@/lib/ecommerce/orders";
+import { evaluateOrderRisk } from "@/lib/ecommerce/risk-rules";
 
 const CreateOrderSchema = z.object({
   customerName: z.string().trim().min(1).max(120),
@@ -40,6 +41,7 @@ export async function GET(req: NextRequest) {
   if (!context) return NextResponse.json({ error: "No workspace" }, { status: 400 });
 
   const wsId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, wsId, ["owner", "admin", "agent"]);
   const { searchParams } = new URL(req.url);
   const status = searchParams.get("status");
 
@@ -75,15 +77,30 @@ export async function POST(req: NextRequest) {
   const context = await getActiveWorkspaceContext(session.userId);
   if (!context) return NextResponse.json({ error: "No workspace" }, { status: 400 });
 
+  const wsId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, wsId, ["owner", "admin", "agent"]);
+
   const body = await req.json().catch(() => ({}));
   const parsed = CreateOrderSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: "সঠিক অর্ডার তথ্য (নাম, ফোন, ঠিকানা ও পণ্য) দিন।" }, { status: 400 });
   }
 
+  let initialStatus: "pending" | "on_hold" | "flagged" = "pending";
+  let internalNotes: string | undefined;
+  try {
+    const risk = await evaluateOrderRisk(wsId, parsed.data.customerPhone);
+    if (risk.riskLevel === "high" && risk.decision === "partial_cod") {
+      initialStatus = "on_hold";
+      internalNotes = `হাই-রিস্ক কাস্টমার (Risk Score: ${risk.riskScore}) — অ্যাডভান্স ৳${risk.advanceRequiredBdt} যাচাই করুন।`;
+    }
+  } catch {
+    // non-fatal
+  }
+
   try {
     const res = await createDirectOrder({
-      workspaceId: context.activeWorkspace.id,
+      workspaceId: wsId,
       customerName: parsed.data.customerName,
       customerPhone: parsed.data.customerPhone,
       deliveryAddress: parsed.data.deliveryAddress,
@@ -91,8 +108,11 @@ export async function POST(req: NextRequest) {
       channelType: parsed.data.channelType || "manual",
       items: parsed.data.items,
       couponCode: parsed.data.couponCode,
-      deliveryFee: parsed.data.deliveryFee ?? 70,
+      deliveryFee: parsed.data.deliveryFee ?? (parsed.data.deliveryCity === "Outside Dhaka" ? 130 : 70),
       customerNotes: parsed.data.customerNotes,
+      internalNotes,
+      initialStatus,
+      strictDbPrices: true,
     });
 
     return NextResponse.json({ success: true, ...res });

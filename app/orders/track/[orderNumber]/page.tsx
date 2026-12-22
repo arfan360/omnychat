@@ -1,20 +1,29 @@
 import { db } from "@/db";
 import { orders, orderItems } from "@/db/schema.ecommerce";
 import { workspaces } from "@/db/schema.core";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { notFound } from "next/navigation";
+import { z } from "zod";
 
 export default async function OrderTrackPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ orderNumber: string }>;
+  searchParams: Promise<{ ws?: string }>;
 }) {
   const { orderNumber } = await params;
+  const { ws: wsParam } = await searchParams;
+  const validWsId = wsParam && z.string().uuid().safeParse(wsParam).success ? wsParam : null;
 
   const [order] = await db
     .select()
     .from(orders)
-    .where(eq(orders.orderNumber, orderNumber.toUpperCase().trim()))
+    .where(
+      validWsId
+        ? and(eq(orders.orderNumber, orderNumber.toUpperCase().trim()), eq(orders.workspaceId, validWsId))
+        : eq(orders.orderNumber, orderNumber.toUpperCase().trim())
+    )
     .limit(1);
 
   if (!order) notFound();
@@ -39,16 +48,53 @@ export default async function OrderTrackPage({
     { id: "delivered", label: "ডেলিভার্ড", desc: "সফলভাবে হস্তান্তর সম্পন্ন" },
   ];
 
+  const isTerminalNegative =
+    order.status === "cancelled" || order.status === "returned" || order.status === "flagged";
+  const statusBannerMap: Record<string, { label: string; desc: string; tone: string }> = {
+    on_hold: {
+      label: "অন-হোল্ড (অ্যাডভান্স/ভেরিফিকেশন বাকি)",
+      desc: "অর্ডারটি যাচাই বা অ্যাডভান্স পেমেন্টের অপেক্ষায় আছে।",
+      tone: "bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300",
+    },
+    flagged: {
+      label: "যাচাইয়ের অপেক্ষায় (Flagged)",
+      desc: "আমাদের টিম নিরাপত্তা যাচাইয়ের পর অর্ডারটি নিশ্চিত করবে।",
+      tone: "bg-orange-50 dark:bg-orange-950/30 border-orange-200 dark:border-orange-800 text-orange-800 dark:text-orange-300",
+    },
+    cancelled: {
+      label: "অর্ডারটি বাতিল করা হয়েছে",
+      desc: order.cancelReason || "বিস্তারিত জানতে আমাদের সাথে যোগাযোগ করুন।",
+      tone: "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-300",
+    },
+    returned: {
+      label: "পার্সেলটি রিটার্ন হয়েছে",
+      desc: "কোনো প্রশ্ন থাকলে আমাদের পেজে মেসেজ দিন।",
+      tone: "bg-neutral-100 dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200",
+    },
+  };
+  const statusBanner = statusBannerMap[order.status] || null;
+
   const currentStageIndex =
     order.status === "delivered"
       ? 4
       : order.status === "in_transit"
       ? 3
-      : order.status === "processing"
+      : order.status === "processing" || order.status === "ready_to_ship"
       ? 2
       : order.status === "approved"
       ? 1
       : 0;
+
+  const paymentLabelMap: Record<string, string> = {
+    paid: "পরিশোধিত",
+    collected: "পেমেন্ট সংগ্রহ সম্পন্ন",
+    partial: "আংশিক অ্যাডভান্স পরিশোধিত",
+    due: "পেমেন্ট বাকি",
+    refunded: "রিফান্ড সম্পন্ন",
+    unpaid: "ক্যাশ অন ডেলিভারি / বাকি",
+    pending: "যাচাইয়ের অপেক্ষায়",
+  };
+  const paymentLabel = paymentLabelMap[order.paymentStatus] || "ক্যাশ অন ডেলিভারি";
 
   return (
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950 py-8 px-4 sm:px-6">
@@ -89,7 +135,16 @@ export default async function OrderTrackPage({
             )}
           </div>
 
+          {/* Special status banner */}
+          {statusBanner && (
+            <div className={`rounded-2xl border p-3.5 text-xs ${statusBanner.tone}`}>
+              <p className="font-bold">{statusBanner.label}</p>
+              <p className="mt-0.5 opacity-90">{statusBanner.desc}</p>
+            </div>
+          )}
+
           {/* Stepper */}
+          {!isTerminalNegative && (
           <div className="relative pl-6 sm:pl-8 space-y-6 before:absolute before:left-2.5 sm:before:left-3.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-neutral-200 dark:before:bg-neutral-800">
             {stages.map((st, idx) => {
               const isPassed = idx <= currentStageIndex;
@@ -126,6 +181,7 @@ export default async function OrderTrackPage({
               );
             })}
           </div>
+          )}
         </div>
 
         {/* Order Items & Bill Breakdown */}
@@ -162,7 +218,7 @@ export default async function OrderTrackPage({
               </div>
             )}
             <div className="flex justify-between font-bold text-sm text-neutral-900 dark:text-neutral-100 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-              <span>সর্বমোট পরিশোধযোগ্য (ক্যাশ অন ডেলিভারি)</span>
+              <span>সর্বমোট ({paymentLabel})</span>
               <span>৳{order.totalAmount}</span>
             </div>
           </div>

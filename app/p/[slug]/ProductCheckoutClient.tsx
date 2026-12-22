@@ -37,6 +37,10 @@ export default function ProductCheckoutClient({ product, storeName }: Props) {
   const [couponCode, setCouponCode] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const [activeImage, setActiveImage] = useState<string>(product.images[0] || "");
+  const [couponError, setCouponError] = useState<string>("");
+  const isOutOfStock = product.stockQuantity <= 0;
+
   const priceNum = Number(product.price);
   const regularPriceNum = product.regularPrice ? Number(product.regularPrice) : null;
   const deliveryFee = deliveryCity === "Dhaka" ? 70 : 130;
@@ -44,40 +48,38 @@ export default function ProductCheckoutClient({ product, storeName }: Props) {
 
   const handleConfirmOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isOutOfStock) {
+      alert("দুঃখিত, পণ্যটি বর্তমানে স্টকে নেই।");
+      return;
+    }
     if (!customerName || !customerPhone || !deliveryAddress) {
       alert("অনুগ্রহ করে আপনার নাম, মোবাইল নম্বর এবং সম্পূর্ণ ঠিকানা লিখুন।");
       return;
     }
 
+    setCouponError("");
     setIsSubmitting(true);
     try {
-      const res = await fetch("/api/orders", {
+      const res = await fetch("/api/public/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          productId: product.id,
+          productSlug: product.slug,
           customerName,
           customerPhone,
           deliveryAddress,
           deliveryCity,
-          couponCode: couponCode || undefined,
-          deliveryFee,
-          channelType: "website",
-          items: [
-            {
-              productId: product.id,
-              productName: product.name,
-              productImage: product.images[0] || null,
-              quantity,
-              unitPrice: priceNum,
-              size: selectedSize || undefined,
-              color: selectedColor || undefined,
-            },
-          ],
+          quantity,
+          size: selectedSize || undefined,
+          color: selectedColor || undefined,
+          couponCode: couponCode.trim() || undefined,
         }),
       });
 
       const data = await res.json();
       if (data.success) {
+        if (data.couponError) setCouponError(data.couponError);
         router.push(data.trackingUrl || `/orders/track/${data.orderNumber}`);
       } else {
         alert(data.error || "অর্ডার সম্পন্ন হতে ব্যর্থ হয়েছে।");
@@ -92,11 +94,12 @@ export default function ProductCheckoutClient({ product, storeName }: Props) {
   return (
     <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-3xl overflow-hidden shadow-xs space-y-6 pb-6">
       {/* Product Image Banner */}
+      <div className="space-y-2">
       <div className="relative aspect-square sm:aspect-4/3 bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center overflow-hidden">
-        {product.images.length > 0 ? (
+        {(activeImage || product.images[0]) ? (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img
-            src={product.images[0]}
+            src={activeImage || product.images[0]}
             alt={product.name}
             className="w-full h-full object-cover"
           />
@@ -113,6 +116,26 @@ export default function ProductCheckoutClient({ product, storeName }: Props) {
             ছাড় ৳{(regularPriceNum - priceNum).toLocaleString()}
           </div>
         )}
+      </div>
+      {product.images.length > 1 && (
+        <div className="flex gap-2 px-6 overflow-x-auto pb-1">
+          {product.images.map((imgUrl, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => setActiveImage(imgUrl)}
+              className={`w-14 h-14 rounded-xl overflow-hidden shrink-0 border-2 transition cursor-pointer ${
+                (activeImage || product.images[0]) === imgUrl
+                  ? "border-blue-600"
+                  : "border-transparent opacity-70 hover:opacity-100"
+              }`}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={imgUrl} alt={`${product.name} ${idx + 1}`} className="w-full h-full object-cover" />
+            </button>
+          ))}
+        </div>
+      )}
       </div>
 
       <div className="px-6 space-y-5">
@@ -134,8 +157,12 @@ export default function ProductCheckoutClient({ product, storeName }: Props) {
                 ৳{regularPriceNum.toLocaleString()}
               </span>
             )}
-            <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 ml-auto bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-0.5 rounded-full">
-              স্টকে আছে ({product.stockQuantity} পিস)
+            <span className={`text-xs font-semibold ml-auto px-2.5 py-0.5 rounded-full ${
+              isOutOfStock
+                ? "text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40"
+                : "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40"
+            }`}>
+              {isOutOfStock ? "স্টক আউট" : `স্টকে আছে (${product.stockQuantity} পিস)`}
             </span>
           </div>
         </div>
@@ -223,10 +250,11 @@ export default function ProductCheckoutClient({ product, storeName }: Props) {
         {!showOrderForm ? (
           <button
             type="button"
+            disabled={isOutOfStock}
             onClick={() => setShowOrderForm(true)}
-            className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-md transition cursor-pointer flex items-center justify-center gap-2"
+            className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 disabled:bg-neutral-400 disabled:cursor-not-allowed text-white font-bold text-sm shadow-md transition cursor-pointer flex items-center justify-center gap-2"
           >
-            <span>⚡ Buy Now (এখনই অর্ডার করুন)</span>
+            <span>{isOutOfStock ? "স্টক শেষ (Out of Stock)" : "⚡ Buy Now (এখনই অর্ডার করুন)"}</span>
           </button>
         ) : (
           /* Instant 1-Tap Checkout Form */
@@ -332,9 +360,12 @@ export default function ProductCheckoutClient({ product, storeName }: Props) {
               </div>
             </div>
 
+            {couponError && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">{couponError}</p>
+            )}
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isOutOfStock}
               className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md transition cursor-pointer disabled:opacity-50"
             >
               {isSubmitting ? "অর্ডার বুকিং হচ্ছে…" : "✅ অর্ডার কনফার্ম করুন (Confirm Order)"}

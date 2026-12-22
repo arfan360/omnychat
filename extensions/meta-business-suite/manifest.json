@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Omnichat AI Copilot for Meta Business Suite",
+  "version": "1.0.0",
+  "description": "Quickly pause/resume AI (dot control), open Omnichat Inbox, and draft AI replies from Meta Business Suite.",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": ["https://business.facebook.com/*", "https://omnychat-3m35.vercel.app/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Omnichat AI Control"
+  }
+}

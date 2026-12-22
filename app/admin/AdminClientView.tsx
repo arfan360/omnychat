@@ -2,6 +2,10 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
+import AdminBillingPanel from "./AdminBillingPanel";
+import AdminMeteringPanel from "./AdminMeteringPanel";
+import AdminPlansPanel from "./AdminPlansPanel";
+import AdminNoticesPanel from "./AdminNoticesPanel";
 
 interface PlatformMeta {
   key: string;
@@ -152,7 +156,18 @@ interface WorkspaceDetail {
   };
 }
 
-type MainTab = "overview" | "stores" | "accounts" | "requests" | "users" | "channels" | "audit";
+type MainTab =
+  | "overview"
+  | "payments"
+  | "metering"
+  | "plans"
+  | "notices"
+  | "stores"
+  | "accounts"
+  | "requests"
+  | "users"
+  | "channels"
+  | "audit";
 
 function fmtDate(val?: string | null) {
   if (!val) return "—";
@@ -182,6 +197,24 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
   const [users, setUsers] = useState<UserDirectoryItem[]>([]);
   const [channels, setChannels] = useState<ChannelDirectoryItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [pendingPaymentsCount, setPendingPaymentsCount] = useState(0);
+  const [sidebarHidden, setSidebarHidden] = useState(false);
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem("omnichat-admin-sidebar-hidden") === "1";
+    if (saved) {
+      const t = window.setTimeout(() => setSidebarHidden(true), 0);
+      return () => window.clearTimeout(t);
+    }
+  }, []);
+
+  const toggleSidebar = () => {
+    setSidebarHidden((prev) => {
+      const next = !prev;
+      window.localStorage.setItem("omnichat-admin-sidebar-hidden", next ? "1" : "0");
+      return next;
+    });
+  };
   const [platformCatalog, setPlatformCatalog] = useState<PlatformMeta[]>([]);
 
   // Filters
@@ -214,7 +247,10 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
     setLoading(true);
     setFetchError(null);
     try {
-      const res = await fetch("/api/admin/overview", { cache: "no-store" });
+      const [res, billRes] = await Promise.all([
+        fetch("/api/admin/overview", { cache: "no-store" }),
+        fetch("/api/admin/billing", { cache: "no-store" }).catch(() => null),
+      ]);
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
         setFetchError(d.error || `সার্ভার ত্রুটি (${res.status})`);
@@ -228,6 +264,11 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
       setChannels(data.channels || []);
       setAuditLogs(data.auditLogs || []);
       setPlatformCatalog(data.platformCatalog || []);
+      if (billRes && billRes.ok) {
+        const bd = await billRes.json().catch(() => ({ payments: [] }));
+        const list = (bd.payments || []) as Array<{ status?: string }>;
+        setPendingPaymentsCount(list.filter((p) => p.status === "pending").length);
+      }
     } catch {
       setFetchError("নেটওয়ার্ক সমস্যার কারণে ৩৬০° ডেটা লোড করা যায়নি।");
     } finally {
@@ -501,7 +542,14 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start lg:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            className="px-3.5 py-2.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-semibold text-neutral-200 cursor-pointer transition"
+          >
+            {sidebarHidden ? "» মেনু দেখান" : "« সাইডবার হাইড"}
+          </button>
           <button
             type="button"
             onClick={() => void fetchOverview()}
@@ -538,36 +586,113 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
         </div>
       )}
 
-      {/* Main Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-neutral-950/80 border border-neutral-800">
-        {([
-          { id: "overview", label: "৩৬০° ওভারভিউ" },
-          { id: "accounts", label: "অ্যাকাউন্ট অনুমোদন", badge: pendingAccountCount, badgeColor: "bg-amber-500" },
-          { id: "requests", label: "অনুমতি অনুরোধ", badge: pendingPermReqCount, badgeColor: "bg-blue-500" },
-          { id: "stores", label: `সকল দোকান (${stores.length})` },
-          { id: "users", label: `ইউজার (${users.length})` },
-          { id: "channels", label: `চ্যানেল (${channels.length})` },
-          { id: "audit", label: `অডিট লগ (${auditLogs.length})` },
-        ] as Array<{ id: MainTab; label: string; badge?: number; badgeColor?: string }>).map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setActiveTab(t.id)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
-              activeTab === t.id
-                ? "bg-purple-600 text-white shadow-md"
-                : "text-neutral-400 hover:text-white hover:bg-neutral-800/80"
-            }`}
-          >
-            <span>{t.label}</span>
-            {t.badge && t.badge > 0 ? (
-              <span className={`${t.badgeColor ?? "bg-amber-500"} text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full animate-pulse`}>
-                {t.badge}
-              </span>
-            ) : null}
-          </button>
-        ))}
-      </div>
+      {/* Sidebar + Main Content Layout */}
+      <div className="flex flex-col lg:flex-row gap-5 items-start">
+        {!sidebarHidden && (
+        <aside className="w-full lg:w-64 lg:sticky lg:top-24 shrink-0 rounded-2xl bg-neutral-950/90 border border-neutral-800 p-2.5">
+          <div className="hidden lg:flex items-center justify-between px-3 pt-1 pb-2">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
+              মাস্টার নেভিগেশন
+            </p>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="text-[10px] text-neutral-400 hover:text-white cursor-pointer"
+              title="সাইডবার হাইড করুন"
+            >
+              « হাইড
+            </button>
+          </div>
+          <nav className="flex lg:flex-col gap-1 overflow-x-auto lg:overflow-x-visible pb-1 lg:pb-0">
+            {([
+              { id: "overview", icon: "📊", label: "৩৬০° ওভারভিউ" },
+              {
+                id: "payments",
+                icon: "💰",
+                label: "পেমেন্ট ও রিচার্জ",
+                badge: pendingPaymentsCount,
+                badgeColor: "bg-emerald-500",
+              },
+              { id: "metering", icon: "🎟️", label: "টোকেন, রেট ও নম্বর" },
+              { id: "plans", icon: "📦", label: "প্ল্যান ও প্রাইসিং" },
+              { id: "notices", icon: "📣", label: "নোটিস ও ফিচার রিকোয়েস্ট" },
+              {
+                id: "accounts",
+                icon: "⏳",
+                label: "অ্যাকাউন্ট অনুমোদন",
+                badge: pendingAccountCount,
+                badgeColor: "bg-amber-500",
+              },
+              {
+                id: "requests",
+                icon: "🛡️",
+                label: "অনুমতি অনুরোধ",
+                badge: pendingPermReqCount,
+                badgeColor: "bg-blue-500",
+              },
+              { id: "stores", icon: "🏪", label: `সকল দোকান (${stores.length})` },
+              { id: "users", icon: "👥", label: `ইউজার (${users.length})` },
+              { id: "channels", icon: "🔗", label: `চ্যানেল (${channels.length})` },
+              { id: "audit", icon: "📜", label: `অডিট লগ (${auditLogs.length})` },
+            ] as Array<{ id: MainTab; icon: string; label: string; badge?: number; badgeColor?: string }>).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`shrink-0 lg:w-full px-3 py-2.5 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center justify-between gap-2 text-left ${
+                  activeTab === t.id
+                    ? "bg-purple-600 text-white shadow-md"
+                    : "text-neutral-300 hover:text-white hover:bg-neutral-800/80"
+                }`}
+              >
+                <span className="flex items-center gap-2 whitespace-nowrap">
+                  <span>{t.icon}</span>
+                  <span>{t.label}</span>
+                </span>
+                {t.badge && t.badge > 0 ? (
+                  <span className={`${t.badgeColor ?? "bg-amber-500"} text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full animate-pulse`}>
+                    {t.badge}
+                  </span>
+                ) : null}
+              </button>
+            ))}
+          </nav>
+        </aside>
+        )}
+
+        <div className="flex-1 min-w-0 w-full space-y-6">
+          {/* Quick Payment Recharge Alert Banner on Overview */}
+          {activeTab === "overview" && pendingPaymentsCount > 0 && (
+            <div className="p-4 rounded-2xl bg-emerald-950/50 border border-emerald-700/60 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-bold text-emerald-300">
+                  💰 {pendingPaymentsCount}টি নতুন টাকা / রিচার্জ অনুরোধ অনুমোদনের অপেক্ষায়
+                </p>
+                <p className="text-xs text-emerald-200/80 mt-0.5">
+                  যাচাই করে অনুমোদন দিলে ব্যালেন্স/টোকেন যোগ হয়ে AI স্বয়ংক্রিয়ভাবে চালু হবে।
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("payments")}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer shrink-0"
+              >
+                পেমেন্ট অনুরোধ দেখুন →
+              </button>
+            </div>
+          )}
+
+          {/* TAB: PAYMENTS & RECHARGE REQUESTS */}
+          {activeTab === "payments" && <AdminBillingPanel />}
+
+          {/* TAB: TOKEN QUOTA, RATES & PAYMENT ACCOUNTS */}
+          {activeTab === "metering" && <AdminMeteringPanel />}
+
+          {/* TAB: DYNAMIC PLANS & PRICING */}
+          {activeTab === "plans" && <AdminPlansPanel />}
+
+          {/* TAB: NOTICES & FEATURE REQUESTS */}
+          {activeTab === "notices" && <AdminNoticesPanel />}
 
       {/* ════════════════════════════════════════════════════════════════════ */}
       {/* TAB 1: 360° OVERVIEW                                                 */}
@@ -1337,6 +1462,8 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
           )}
         </div>
       )}
+        </div>
+      </div>
 
       {/* ════════════════════════════════════════════════════════════════════ */}
       {/* 360° SINGLE-WORKSPACE DRILLDOWN MODAL                                */}

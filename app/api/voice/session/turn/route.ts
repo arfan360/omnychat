@@ -11,12 +11,16 @@ import { and, desc, eq } from "drizzle-orm";
 import { completeForWorkspace, type AiToolSpec } from "@/lib/ai/provider";
 import { searchKnowledgeRAG } from "@/lib/knowledge/rag";
 import { cleanVoiceText } from "@/lib/ai/text-cleaner";
+import { analyzeVoiceTone } from "@/lib/voice/tone-analyzer";
 import { z } from "zod";
 
 const TurnSchema = z.object({
   callId: z.string().uuid(),
-  transcript: z.string().min(1),
+  transcript: z.string().min(1).max(2000),
   isInterruption: z.boolean().optional(),
+  rmsEnergy: z.number().min(0).max(0.5).optional(),
+  wordsPerMinute: z.number().min(20).max(350).optional(),
+  durationMs: z.number().min(100).max(120000).optional(),
 });
 
 /**
@@ -237,10 +241,26 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // Real-time local dialect & deep voice tone adaptation
+  const computedWpm =
+    parsed.data.wordsPerMinute ??
+    (parsed.data.durationMs && parsed.data.durationMs > 500
+      ? Math.round((parsed.data.transcript.trim().split(/\s+/).length / (parsed.data.durationMs / 60_000)))
+      : undefined);
+  const voiceTone = analyzeVoiceTone(parsed.data.transcript, {
+    rmsEnergy: parsed.data.rmsEnergy,
+    wordsPerMinute: computedWpm,
+  });
+  const adaptedSystemPrompt =
+    `${systemPrompt}\n\n[রিয়েল-টাইম ভয়েস টোন ও আঞ্চলিক ভাষা নির্দেশনা]:\n` +
+    `ভাষা/টান: ${voiceTone.dialectLabelBn} | মুড: ${voiceTone.sentiment} | এনার্জি: ${voiceTone.energyLevel}\n` +
+    `নির্দেশনা: ${voiceTone.voiceStylePromptBn}\n` +
+    `সর্বোচ্চ ${voiceTone.maxSentences}টি সংক্ষিপ্ত বাক্যে উত্তর দিন।`;
+
   let replyText: string;
   try {
     const result = await completeForWorkspace(workspaceId, {
-      systemPrompt,
+      systemPrompt: adaptedSystemPrompt,
       history: history.map((h) => ({
         role: h.speaker === "customer" ? "user" : "assistant",
         content: h.transcriptText,
@@ -251,14 +271,14 @@ export async function POST(request: NextRequest) {
     });
     replyText = cleanVoiceText(result.text);
   } catch (err) {
-    replyText = "জি ভাইয়া, নেটওয়ার্কে সামান্য সমস্যা হয়েছিল। দয়া করে কথাটি আর একবার বলবেন কি?";
+    replyText = "জি স্যার/ম্যাম, নেটওয়ার্কে সামান্য সমস্যা হয়েছিল। দয়া করে কথাটি আর একবার বলবেন কি?";
     await db.insert(aiCallMessages).values({
       callId,
       workspaceId,
       speaker: "system",
       transcriptText: `AI Error: ${err instanceof Error ? err.message : String(err)}`,
     });
-    return NextResponse.json({ reply: replyText, error: true, bargeInSupported: true });
+    return NextResponse.json({ reply: replyText, error: true, bargeInSupported: true, tone: voiceTone });
   }
 
   // Record AI response
@@ -274,5 +294,14 @@ export async function POST(request: NextRequest) {
     callId,
     voiceId: agent.voiceId || null,
     bargeInSupported: true,
+    tone: {
+      dialect: voiceTone.dialect,
+      dialectLabelBn: voiceTone.dialectLabelBn,
+      sentiment: voiceTone.sentiment,
+      energyLevel: voiceTone.energyLevel,
+      speechRate: voiceTone.speechRate,
+      pitch: voiceTone.pitch,
+      maxSentences: voiceTone.maxSentences,
+    },
   });
 }

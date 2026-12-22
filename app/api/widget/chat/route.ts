@@ -6,8 +6,66 @@ import { contacts, conversations, messages, channels } from "@/db/schema.channel
 import { generateAiReply } from "@/lib/ai/agent";
 import { getWorkspaceProviderKeys } from "@/lib/ai/provider";
 import { recordAiReplyCharge, shouldBlockForLowBalance } from "@/lib/billing/metering";
-import { eq, and } from "drizzle-orm";
+import { eq, and, asc, gt } from "drizzle-orm";
 import { z } from "zod";
+import { throttle } from "@/lib/rate-limit";
+
+/**
+ * GET /api/widget/chat?workspaceId=...&conversationId=...&after=<iso>
+ * Lets the embedded website widget poll for human moderator replies.
+ */
+export async function GET(req: NextRequest) {
+  const { searchParams } = new URL(req.url);
+  const workspaceId = searchParams.get("workspaceId") || "";
+  const conversationId = searchParams.get("conversationId") || "";
+  const after = searchParams.get("after");
+
+  if (!z.string().uuid().safeParse(workspaceId).success || !z.string().uuid().safeParse(conversationId).success) {
+    return NextResponse.json({ error: "Invalid workspaceId or conversationId" }, { status: 400 });
+  }
+
+  const throttled = throttle(req, "widget:poll", 120, 60_000, conversationId);
+  if (throttled) return throttled;
+
+  const [conv] = await db
+    .select({ id: conversations.id, mode: conversations.mode, status: conversations.status })
+    .from(conversations)
+    .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)))
+    .limit(1);
+
+  if (!conv) {
+    return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
+  }
+
+  const afterDate = after && !Number.isNaN(new Date(after).getTime()) ? new Date(after) : null;
+  const rows = await db
+    .select({
+      id: messages.id,
+      senderType: messages.senderType,
+      content: messages.content,
+      attachments: messages.attachments,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .where(
+      afterDate
+        ? and(
+            eq(messages.conversationId, conversationId),
+            eq(messages.workspaceId, workspaceId),
+            gt(messages.createdAt, afterDate)
+          )
+        : and(eq(messages.conversationId, conversationId), eq(messages.workspaceId, workspaceId))
+    )
+    .orderBy(asc(messages.createdAt))
+    .limit(50);
+
+  return NextResponse.json({
+    ok: true,
+    mode: conv.mode,
+    isHuman: conv.mode === "human" || conv.mode === "paused",
+    messages: rows,
+  });
+}
 
 const WidgetChatSchema = z.object({
   workspaceId: z.string().uuid(),
@@ -83,6 +141,7 @@ export async function POST(req: NextRequest) {
   // Find or create conversation
   let conversationId = parsed.data.conversationId;
   let contactId: string;
+  let convMode: "ai" | "human" | "paused" = "ai";
 
   if (!conversationId) {
     // Create anonymous web contact
@@ -112,7 +171,7 @@ export async function POST(req: NextRequest) {
     conversationId = conv.id;
   } else {
     const [existingConv] = await db
-      .select({ id: conversations.id, contactId: conversations.contactId })
+      .select({ id: conversations.id, contactId: conversations.contactId, mode: conversations.mode, status: conversations.status })
       .from(conversations)
       .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)))
       .limit(1);
@@ -121,6 +180,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
     }
     contactId = existingConv.contactId;
+    convMode = (existingConv.mode as "ai" | "human" | "paused") || "ai";
+    if (existingConv.status === "resolved") {
+      await db
+        .update(conversations)
+        .set({ status: "open", snoozeUntil: null })
+        .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)));
+    }
   }
 
   // Save customer message
@@ -132,6 +198,20 @@ export async function POST(req: NextRequest) {
     attachments,
     deliveryStatus: "delivered",
   });
+
+  // Respect Human / Paused takeover mode — do NOT let AI talk over a human moderator
+  if (convMode === "human" || convMode === "paused") {
+    await db
+      .update(conversations)
+      .set({ lastMessageAt: new Date() })
+      .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)));
+    return NextResponse.json({
+      ok: true,
+      conversationId,
+      isHuman: true,
+      reply: "",
+    });
+  }
 
   // Generate AI reply using the Central Brain
   let aiReplyText = "";

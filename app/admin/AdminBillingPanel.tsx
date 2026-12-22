@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 
 interface AdminPayment {
   id: string;
@@ -8,6 +8,7 @@ interface AdminPayment {
   requestedByEmail: string;
   planSlug: string;
   amountBdt: string;
+  requestedTokens: number | null;
   paymentMethod: string;
   senderNumber: string | null;
   trxId: string;
@@ -16,11 +17,25 @@ interface AdminPayment {
   createdAt: string;
 }
 
+type StatusFilter = "all" | "pending" | "approved" | "rejected";
+
+function fmtDate(val: string) {
+  try {
+    return new Date(val).toLocaleString("bn-BD", { dateStyle: "short", timeStyle: "short" });
+  } catch {
+    return val;
+  }
+}
+
 export default function AdminBillingPanel() {
   const [payments, setPayments] = useState<AdminPayment[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [tokenGrants, setTokenGrants] = useState<Record<string, string>>({});
+  const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [search, setSearch] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -41,7 +56,15 @@ export default function AdminBillingPanel() {
   }, [load]);
 
   const decide = async (paymentId: string, decision: "approved" | "rejected") => {
+    const note = (notes[paymentId] ?? "").trim();
+    if (decision === "rejected" && note.length < 3) {
+      setFeedback({ ok: false, msg: "⚠️ বাতিল করার কারণ লিখুন (কমপক্ষে ৩ অক্ষর) — এটি মার্চেন্টের কাছে মেসেজ হিসেবে যাবে।" });
+      return;
+    }
     setBusyId(paymentId);
+    setFeedback(null);
+    const rawTokens = tokenGrants[paymentId]?.trim();
+    const grantTokens = rawTokens ? Math.max(0, Math.round(Number(rawTokens))) : undefined;
     try {
       const res = await fetch("/api/admin/billing", {
         method: "PATCH",
@@ -49,105 +72,338 @@ export default function AdminBillingPanel() {
         body: JSON.stringify({
           paymentId,
           decision,
-          adminNote: notes[paymentId]?.trim() || undefined,
+          adminNote: note || undefined,
+          ...(typeof grantTokens === "number" && Number.isFinite(grantTokens) ? { grantTokens } : {}),
         }),
       });
-      if (res.ok) await load();
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedback({ ok: false, msg: d.error || "সিদ্ধান্ত সংরক্ষণ করা যায়নি।" });
+      } else {
+        setFeedback({
+          ok: true,
+          msg:
+            decision === "approved"
+              ? "✅ অনুমোদিত! ব্যালেন্স/কয়েন যোগ হয়ে AI চালু হয়েছে এবং মার্চেন্টকে নোটিফিকেশন পাঠানো হয়েছে।"
+              : "📩 প্রত্যাখ্যাত! আপনার লিখিত কারণ মার্চেন্টের কাছে মেসেজ হিসেবে পাঠানো হয়েছে।",
+        });
+        await load();
+      }
     } finally {
       setBusyId(null);
     }
   };
 
-  const pendingCount = payments.filter((p) => p.status === "pending").length;
+  const stats = useMemo(() => {
+    let approvedTotal = 0;
+    let approvedCount = 0;
+    let pendingTotal = 0;
+    let pendingCount = 0;
+    let rejectedCount = 0;
+    const byStore = new Map<
+      string,
+      { workspaceName: string; email: string; approvedTotal: number; approvedCount: number; pendingCount: number; lastAt: string }
+    >();
+
+    for (const p of payments) {
+      const amt = Number(p.amountBdt) || 0;
+      const cur = byStore.get(p.workspaceName) ?? {
+        workspaceName: p.workspaceName,
+        email: p.requestedByEmail,
+        approvedTotal: 0,
+        approvedCount: 0,
+        pendingCount: 0,
+        lastAt: p.createdAt,
+      };
+      if (new Date(p.createdAt) > new Date(cur.lastAt)) cur.lastAt = p.createdAt;
+
+      if (p.status === "approved") {
+        approvedTotal += amt;
+        approvedCount += 1;
+        cur.approvedTotal += amt;
+        cur.approvedCount += 1;
+      } else if (p.status === "pending") {
+        pendingTotal += amt;
+        pendingCount += 1;
+        cur.pendingCount += 1;
+      } else if (p.status === "rejected") {
+        rejectedCount += 1;
+      }
+      byStore.set(p.workspaceName, cur);
+    }
+
+    const storeRows = Array.from(byStore.values()).sort((a, b) => b.approvedTotal - a.approvedTotal);
+    return { approvedTotal, approvedCount, pendingTotal, pendingCount, rejectedCount, storeRows };
+  }, [payments]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return payments.filter((p) => {
+      if (statusFilter !== "all" && p.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        p.workspaceName.toLowerCase().includes(q) ||
+        p.requestedByEmail.toLowerCase().includes(q) ||
+        p.trxId.toLowerCase().includes(q) ||
+        (p.senderNumber || "").toLowerCase().includes(q)
+      );
+    });
+  }, [payments, statusFilter, search]);
 
   return (
-    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 overflow-hidden shadow-xs">
-      <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <span>সাবস্ক্রিপশন ও পেমেন্ট অনুমোদন (Billing Queue)</span>
-            {pendingCount > 0 && (
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500 text-slate-950">
-                {pendingCount} বাকি
-              </span>
-            )}
-          </h2>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            মার্চেন্টদের bKash / Nagad / Bank / Stripe আপগ্রেড পেমেন্ট যাচাই করে অনুমোদন দিলে প্ল্যান স্বয়ংক্রিয়ভাবে চালু হবে।
+    <div className="space-y-5">
+      {/* KPI Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-slate-900/80 p-4">
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">💰 মোট অনুমোদিত পেমেন্ট</p>
+          <p className="text-2xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400 mt-1">
+            ৳{stats.approvedTotal.toLocaleString("en-US")}
           </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">{stats.approvedCount}টি সফল পেমেন্ট</p>
         </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs text-slate-800 dark:text-slate-200 cursor-pointer"
-        >
-          রিফ্রেশ
-        </button>
+        <div className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-white dark:bg-slate-900/80 p-4">
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">⏳ অপেক্ষমাণ অনুরোধ</p>
+          <p className="text-2xl font-extrabold font-mono text-amber-600 dark:text-amber-400 mt-1">
+            {stats.pendingCount}টি · ৳{stats.pendingTotal.toLocaleString("en-US")}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">যাচাইয়ের অপেক্ষায়</p>
+        </div>
+        <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-slate-900/80 p-4">
+          <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">✕ প্রত্যাখ্যাত</p>
+          <p className="text-2xl font-extrabold font-mono text-rose-600 dark:text-rose-400 mt-1">
+            {stats.rejectedCount}টি
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">কারণসহ ফেরত পাঠানো</p>
+        </div>
       </div>
 
-      {loading ? (
-        <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">লোড হচ্ছে…</div>
-      ) : payments.length === 0 ? (
-        <div className="p-6 text-center text-xs text-slate-500">এখনো কোনো পেমেন্ট অনুরোধ আসেনি।</div>
-      ) : (
-        <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-          {payments.map((p) => (
-            <div key={p.id} className="p-4 flex flex-col gap-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-bold text-slate-900 dark:text-white">{p.workspaceName}</span>
-                  <span className="text-slate-500 dark:text-slate-400 ml-2 font-mono text-[11px]">{p.requestedByEmail}</span>
-                  <span className="ml-2 px-2 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 font-semibold uppercase text-[10px]">
-                    {p.planSlug === "wallet_topup" ? "💰 ওয়ালেট রিচার্জ" : p.planSlug} · ৳{Number(p.amountBdt).toLocaleString("en-US")}
-                  </span>
-                </div>
-                <span
-                  className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
-                    p.status === "approved"
-                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                      : p.status === "pending"
-                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                      : "bg-red-500/15 text-red-700 dark:text-red-300"
-                  }`}
-                >
-                  {p.status}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-700 dark:text-slate-300 font-mono">
-                মাধ্যম: {p.paymentMethod.toUpperCase()} · নম্বর: {p.senderNumber || "—"} · TrxID: {p.trxId}
-              </p>
-
-              {p.status === "pending" && (
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    placeholder="নোট (ঐচ্ছিক)"
-                    value={notes[p.id] ?? ""}
-                    onChange={(e) => setNotes((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                    className="flex-1 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-200"
-                  />
-                  <button
-                    type="button"
-                    disabled={busyId === p.id}
-                    onClick={() => void decide(p.id, "approved")}
-                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    {p.planSlug === "wallet_topup" ? "অনুমোদন ও ব্যালেন্স যোগ" : "অনুমোদন ও আপগ্রেড"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyId === p.id}
-                    onClick={() => void decide(p.id, "rejected")}
-                    className="px-3.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 dark:bg-red-950 dark:hover:bg-red-900 dark:border-red-700/60 dark:text-red-200 font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    প্রত্যাখ্যান
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
+      {/* Who Paid How Much — Per-Store Payment Ledger */}
+      {stats.storeRows.length > 0 && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 overflow-hidden">
+          <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800">
+            <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+              🧾 কে কে মোট কত টাকা পাঠিয়েছে (দোকানভিত্তিক তালিকা)
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 dark:bg-slate-950 text-[10px] uppercase text-slate-500">
+                <tr>
+                  <th className="px-4 py-2.5">দোকান / ইউজার</th>
+                  <th className="px-4 py-2.5">মোট অনুমোদিত টাকা</th>
+                  <th className="px-4 py-2.5">সফল পেমেন্ট</th>
+                  <th className="px-4 py-2.5">অপেক্ষমাণ</th>
+                  <th className="px-4 py-2.5">সর্বশেষ অনুরোধ</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {stats.storeRows.map((row) => (
+                  <tr key={row.workspaceName}>
+                    <td className="px-4 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setSearch(row.workspaceName)}
+                        className="font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer text-left"
+                      >
+                        {row.workspaceName}
+                      </button>
+                      <p className="text-[10px] font-mono text-slate-500">{row.email}</p>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                      ৳{row.approvedTotal.toLocaleString("en-US")}
+                    </td>
+                    <td className="px-4 py-2.5">{row.approvedCount}টি</td>
+                    <td className="px-4 py-2.5">
+                      {row.pendingCount > 0 ? (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300 font-bold text-[10px]">
+                          {row.pendingCount} বাকি
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-slate-500">{fmtDate(row.lastAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
+
+      {/* Main Payment Request List & Actions */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 overflow-hidden shadow-xs">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <span>💰 পেমেন্ট ও রিচার্জ অনুমোদন তালিকা</span>
+              {stats.pendingCount > 0 && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500 text-slate-950">
+                  {stats.pendingCount} বাকি
+                </span>
+              )}
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              নাম, ইমেইল, ফোন নম্বর বা TrxID লিখে আলাদা করে যে কারও পেমেন্ট দেখুন।
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs text-slate-800 dark:text-slate-200 cursor-pointer"
+          >
+            ↻ রিফ্রেশ
+          </button>
+        </div>
+
+        {/* Search + Filter Tabs */}
+        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60 dark:bg-slate-950/40">
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {([
+              { id: "all", label: `সব (${payments.length})` },
+              { id: "pending", label: `অপেক্ষমাণ (${stats.pendingCount})` },
+              { id: "approved", label: `অনুমোদিত (${stats.approvedCount})` },
+              { id: "rejected", label: `প্রত্যাখ্যাত (${stats.rejectedCount})` },
+            ] as Array<{ id: StatusFilter; label: string }>).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setStatusFilter(f.id)}
+                className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                  statusFilter === f.id
+                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
+                    : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="খুঁজুন: নাম / ইমেইল / TrxID / ফোন"
+              className="w-56 sm:w-64 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="px-2 py-1.5 rounded-lg text-xs text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        </div>
+
+        {feedback && (
+          <div
+            className={`mx-5 mt-3 px-3.5 py-2 rounded-xl text-xs font-medium border ${
+              feedback.ok
+                ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                : "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+            }`}
+          >
+            {feedback.msg}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="p-6 text-center text-xs text-slate-500">লোড হচ্ছে…</div>
+        ) : filtered.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-500">
+            কোনো পেমেন্ট অনুরোধ পাওয়া যায়নি।
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+            {filtered.map((p) => (
+              <div key={p.id} className="p-4 flex flex-col gap-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-slate-900 dark:text-white">{p.workspaceName}</span>
+                    <span className="text-slate-500 dark:text-slate-400 ml-2 font-mono text-[11px]">{p.requestedByEmail}</span>
+                    <span className="ml-2 px-2 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 font-semibold uppercase text-[10px]">
+                      {p.planSlug === "wallet_topup" || p.planSlug === "token_topup" ? "💰 রিচার্জ" : p.planSlug} · ৳{Number(p.amountBdt).toLocaleString("en-US")}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] text-slate-500">{fmtDate(p.createdAt)}</span>
+                    <span
+                      className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
+                        p.status === "approved"
+                          ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                          : p.status === "pending"
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                          : "bg-red-500/15 text-red-700 dark:text-red-300"
+                      }`}
+                    >
+                      {p.status === "approved" ? "অনুমোদিত" : p.status === "pending" ? "অপেক্ষমাণ" : "প্রত্যাখ্যাত"}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-700 dark:text-slate-300 font-mono">
+                  মাধ্যম: {p.paymentMethod.toUpperCase()} · নম্বর: {p.senderNumber || "—"} · TrxID: {p.trxId}
+                </p>
+
+                {p.adminNote && p.status !== "pending" && (
+                  <p
+                    className={`text-[11px] px-3 py-1.5 rounded-lg border ${
+                      p.status === "rejected"
+                        ? "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                        : "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                    }`}
+                  >
+                    <strong>{p.status === "rejected" ? "বাতিলের কারণ:" : "অ্যাডমিন নোট:"}</strong> {p.adminNote}
+                  </p>
+                )}
+
+                {p.status === "pending" && (
+                  <div className="space-y-2">
+                    <textarea
+                      rows={2}
+                      placeholder="মার্চেন্টের জন্য নোট / বাতিল করার কারণ লিখুন (বাতিল করতে কারণ লেখা বাধ্যতামূলক — মার্চেন্টের কাছে মেসেজ যাবে)"
+                      value={notes[p.id] ?? ""}
+                      onChange={(e) => setNotes((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-200"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder={p.requestedTokens ? `কয়েন (${p.requestedTokens})` : "কত কয়েন দিবেন (ঐচ্ছিক)"}
+                        value={tokenGrants[p.id] ?? ""}
+                        onChange={(e) => setTokenGrants((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                        className="w-44 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-indigo-300 dark:border-indigo-700 text-xs font-mono text-slate-900 dark:text-slate-200"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyId === p.id}
+                        onClick={() => void decide(p.id, "approved")}
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {p.planSlug === "wallet_topup" || p.planSlug === "token_topup"
+                          ? "✓ অনুমোদন, কয়েন যোগ ও AI চালু"
+                          : "✓ অনুমোদন ও আপগ্রেড"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === p.id}
+                        onClick={() => void decide(p.id, "rejected")}
+                        className="px-3.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 dark:bg-red-950 dark:hover:bg-red-900 dark:border-red-700/60 dark:text-red-200 font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        ✕ প্রত্যাখ্যান (কারণসহ মেসেজ)
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

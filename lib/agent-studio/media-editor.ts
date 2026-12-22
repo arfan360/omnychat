@@ -9,6 +9,7 @@ import {
   type StudioFileInfo,
 } from "@/lib/agent-studio/workspace-files";
 import { getWorkspaceProviderKeys, type AiProviderName } from "@/lib/ai/provider";
+import { buildSubtitleCues, cuesToSrt, parseTimeToSeconds } from "@/lib/video/subtitle-utils";
 
 const execFileAsync = promisify(execFile);
 
@@ -175,6 +176,7 @@ export interface VideoEditParams {
   filePath: string;
   operation:
     | "trim"
+    | "trim_subtitle"
     | "resize"
     | "speed"
     | "mute"
@@ -187,6 +189,7 @@ export interface VideoEditParams {
   startTime?: string; // e.g. "00:00:05" or "5"
   endTime?: string; // e.g. "00:00:30" or "30"
   duration?: number; // seconds
+  subtitleText?: string; // plain Bangla/English lines OR SRT blocks
   preset?: "youtube_16_9" | "shorts_9_16" | "reels_9_16" | "square_1_1" | "hd_720p";
   width?: number;
   height?: number;
@@ -202,10 +205,17 @@ export interface VideoEditParams {
   crf?: number; // 18..35 (default 26)
 }
 
+function escapeSubtitleFilterPath(absPath: string): string {
+  return absPath
+    .replace(/\\/g, "/")
+    .replace(/:/g, "\\:")
+    .replace(/'/g, "\\'");
+}
+
 export async function editVideoWithFfmpeg(
   workspaceId: string,
   params: VideoEditParams
-): Promise<{ file: StudioFileInfo; summary: string }> {
+): Promise<{ file: StudioFileInfo; subtitleFile?: StudioFileInfo; summary: string }> {
   if (!(await isFfmpegAvailable())) {
     throw new Error(
       "এই সার্ভারে FFmpeg ইনস্টল করা নেই। ভিডিও এডিট করার জন্য FFmpeg প্রয়োজন (https://ffmpeg.org)।"
@@ -216,6 +226,7 @@ export async function editVideoWithFfmpeg(
   const args: string[] = ["-y", "-hide_banner", "-loglevel", "error"];
   let outExt = ".mp4";
   let summary = "";
+  let subtitleFile: StudioFileInfo | undefined;
 
   if (params.operation === "extract_audio") {
     outExt = ".mp3";
@@ -236,6 +247,53 @@ export async function editVideoWithFfmpeg(
     else if (params.duration) args.push("-t", String(params.duration));
     args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart");
     summary = `ভিডিও কাটা হয়েছে (${params.startTime || "0"} থেকে ${params.endTime || (params.duration ? `${params.duration}s` : "শেষ")})`;
+  } else if (params.operation === "trim_subtitle") {
+    const startSec = parseTimeToSeconds(params.startTime, 0);
+    const probe = await probeMediaInfo(workspaceId, params.sourceType, params.filePath);
+    const rawEnd = params.endTime
+      ? parseTimeToSeconds(params.endTime, startSec + (params.duration || 30))
+      : params.duration
+      ? startSec + params.duration
+      : probe.durationSec || startSec + 30;
+    const clipDuration = Math.max(1, rawEnd - startSec);
+
+    if (params.startTime) args.push("-ss", String(startSec));
+    args.push("-i", input.absPath);
+    args.push("-t", String(Number(clipDuration.toFixed(2))));
+
+    const filters: string[] = [];
+    if (params.preset) {
+      const presetDims: Record<string, [number, number]> = {
+        youtube_16_9: [1920, 1080],
+        shorts_9_16: [1080, 1920],
+        reels_9_16: [1080, 1920],
+        square_1_1: [1080, 1080],
+        hd_720p: [1280, 720],
+      };
+      const [w, h] = presetDims[params.preset] ?? [1080, 1920];
+      filters.push(`scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:black`);
+    }
+
+    const subText = (params.subtitleText || "").trim();
+    if (subText) {
+      const cues = buildSubtitleCues(subText, clipDuration);
+      if (cues.length > 0) {
+        const srtContent = cuesToSrt(cues);
+        const srtOut = await makeOutputPath(workspaceId, `sub-${input.fileName}`, ".srt");
+        await fs.writeFile(srtOut.absPath, srtContent, "utf8");
+        subtitleFile = await statStudioOutput(workspaceId, srtOut.relPosix, srtOut.absPath);
+
+        const fontName = process.platform === "win32" ? "Nirmala UI" : "Noto Sans Bengali";
+        const escapedSrt = escapeSubtitleFilterPath(srtOut.absPath);
+        filters.push(
+          `subtitles='${escapedSrt}':charenc=UTF-8:force_style='FontName=${fontName},FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,BorderStyle=3,Outline=1,MarginV=28'`
+        );
+      }
+    }
+
+    if (filters.length > 0) args.push("-vf", filters.join(","));
+    args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart");
+    summary = `MP4 ট্রিম${subtitleFile ? " + সাবটাইটেল বার্ন" : ""}${params.preset ? ` (${params.preset})` : ""} সম্পন্ন (${startSec}s → ${Number((startSec + clipDuration).toFixed(1))}s)`;
   } else if (params.operation === "mute") {
     args.push("-i", input.absPath, "-c:v", "copy", "-an", "-movflags", "+faststart");
     summary = "ভিডিওর সাউন্ড মিউট/বাদ দেওয়া হয়েছে";
@@ -307,7 +365,7 @@ export async function editVideoWithFfmpeg(
 
   await execFileAsync("ffmpeg", args, { timeout: 180_000, maxBuffer: 8 * 1024 * 1024 });
   const file = await statStudioOutput(workspaceId, out.relPosix, out.absPath);
-  return { file, summary };
+  return { file, subtitleFile, summary };
 }
 
 // ══════════════════════════════════════════════════════════════════════

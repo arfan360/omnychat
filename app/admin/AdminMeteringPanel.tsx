@@ -16,6 +16,15 @@ interface ConfigDTO {
   freeStarterCreditBdt: string;
   chargeWhenOwnKey: boolean;
   blockWhenZero: boolean;
+  manualBkashNumber: string;
+  manualNagadNumber: string;
+  manualRocketNumber: string;
+  manualBankInfo: string;
+  manualPaymentNote: string;
+  tokenSystemEnabled: boolean;
+  tokensPerMessage: number;
+  starterTokens: number;
+  tokensPerBdt: number;
   updatedByEmail: string | null;
   updatedAt: string | null;
 }
@@ -30,6 +39,15 @@ interface WalletRow {
   totalTopupBdt: string;
   meteringOverride: MeteringOverride;
   customRateMultiplier: string;
+  tokenSystemOverride: MeteringOverride;
+  customTokensPerMessage: number | null;
+  effectiveTokenEnabled: boolean;
+  effectiveTokensPerMessage: number;
+  tokenBalance: number;
+  totalTokensGranted: number;
+  totalTokensUsed: number;
+  tokenPaused: boolean;
+  tokenPausedReason: string | null;
 }
 
 interface LedgerRow {
@@ -48,7 +66,10 @@ function poishaLabel(bdtStr: string): string {
   const n = Number(bdtStr);
   if (!Number.isFinite(n)) return "০ পয়সা";
   if (n === 0) return "ফ্রি (০ পয়সা)";
-  if (n < 1) return `${Math.round(n * 100)} পয়সা`;
+  if (n < 1) {
+    const perTaka = Math.round(1 / n);
+    return `${Math.round(n * 100)} পয়সা · ≈ ${perTaka}টি = ৳১`;
+  }
   return `৳${n.toFixed(2)}`;
 }
 
@@ -79,12 +100,23 @@ export default function AdminMeteringPanel() {
     freeStarterCreditBdt: "20.00",
     chargeWhenOwnKey: false,
     blockWhenZero: false,
+    manualBkashNumber: "",
+    manualNagadNumber: "",
+    manualRocketNumber: "",
+    manualBankInfo: "",
+    manualPaymentNote: "",
+    tokenSystemEnabled: false,
+    tokensPerMessage: 1,
+    starterTokens: 1000,
+    tokensPerBdt: 10,
     updatedByEmail: null,
     updatedAt: null,
   });
   const [wallets, setWallets] = useState<WalletRow[]>([]);
   const [ledger, setLedger] = useState<LedgerRow[]>([]);
   const [topupAmounts, setTopupAmounts] = useState<Record<string, string>>({});
+  const [tokenDeltas, setTokenDeltas] = useState<Record<string, string>>({});
+  const [customCosts, setCustomCosts] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -136,6 +168,15 @@ export default function AdminMeteringPanel() {
           freeStarterCreditBdt: Number(merged.freeStarterCreditBdt),
           chargeWhenOwnKey: merged.chargeWhenOwnKey,
           blockWhenZero: merged.blockWhenZero,
+          manualBkashNumber: merged.manualBkashNumber,
+          manualNagadNumber: merged.manualNagadNumber,
+          manualRocketNumber: merged.manualRocketNumber,
+          manualBankInfo: merged.manualBankInfo,
+          manualPaymentNote: merged.manualPaymentNote,
+          tokenSystemEnabled: merged.tokenSystemEnabled,
+          tokensPerMessage: Math.max(1, Math.round(Number(merged.tokensPerMessage) || 1)),
+          starterTokens: Math.max(0, Math.round(Number(merged.starterTokens) || 0)),
+          tokensPerBdt: Math.max(1, Math.round(Number(merged.tokensPerBdt) || 10)),
         }),
       });
       const d = await res.json().catch(() => ({}));
@@ -177,24 +218,67 @@ export default function AdminMeteringPanel() {
     }
   };
 
-  const updateOverride = async (
-    workspaceId: string,
-    meteringOverride: MeteringOverride,
-    customRateMultiplier?: number
-  ) => {
+  const adjustTokens = async (workspaceId: string) => {
+    const raw = Math.round(Number(tokenDeltas[workspaceId] || "0"));
+    if (!Number.isFinite(raw) || raw === 0) return;
     setBusyWs(workspaceId);
+    setToast(null);
     try {
-      await fetch("/api/admin/metering", {
+      const res = await fetch("/api/admin/metering", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "update_override",
+          action: "adjust_tokens",
           workspaceId,
-          meteringOverride,
-          ...(typeof customRateMultiplier === "number" ? { customRateMultiplier } : {}),
+          tokensDelta: raw,
+          note: raw > 0 ? "সুপার অ্যাডমিন টোকেন প্রদান" : "সুপার অ্যাডমিন টোকেন সমন্বয়",
         }),
       });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || "টোকেন আপডেট হয়নি।");
+      setTokenDeltas((prev) => ({ ...prev, [workspaceId]: "" }));
+      setToast({
+        ok: true,
+        msg: `✅ টোকেন আপডেট: ${d.tokenBalance} টোকেন (${d.tokenPaused ? "অটো-বন্ধ" : "AI চালু"})`,
+      });
       await load();
+    } catch (err) {
+      setToast({ ok: false, msg: err instanceof Error ? err.message : "ত্রুটি হয়েছে।" });
+    } finally {
+      setBusyWs(null);
+    }
+  };
+
+  const updateTokenPolicy = async (
+    workspaceId: string,
+    tokenSystemOverride: MeteringOverride,
+    rawCost?: string
+  ) => {
+    setBusyWs(workspaceId);
+    setToast(null);
+    const trimmed = (rawCost ?? customCosts[workspaceId] ?? "").trim();
+    const parsedCost =
+      trimmed === "" ? null : Math.max(1, Math.min(1000, Math.round(Number(trimmed) || 1)));
+    try {
+      const res = await fetch("/api/admin/metering", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_token_policy",
+          workspaceId,
+          tokenSystemOverride,
+          customTokensPerMessage: parsedCost,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || "আপডেট হয়নি।");
+      setToast({
+        ok: true,
+        msg: `✅ আলাদা কয়েন নিয়ম সেভ হয়েছে (${d.effectiveEnabled ? `চালু · প্রতি মেসেজে ${d.effectiveCost} কয়েন` : "বন্ধ"})`,
+      });
+      await load();
+    } catch (err) {
+      setToast({ ok: false, msg: err instanceof Error ? err.message : "ত্রুটি হয়েছে।" });
     } finally {
       setBusyWs(null);
     }
@@ -274,12 +358,13 @@ export default function AdminMeteringPanel() {
       ) : (
         <div className="p-5 space-y-5">
           {/* Rate Customization Grid (Icon-first, compact) */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             {[
               { key: "zeroTokenRateBdt", icon: "⚡", label: "০-টোকেন উত্তর" },
               { key: "fastRateBdt", icon: "🚀", label: "সহজ/দ্রুত উত্তর" },
               { key: "balancedRateBdt", icon: "⚖️", label: "সাধারণ উত্তর" },
               { key: "powerRateBdt", icon: "🧠", label: "শক্তিশালী / ছবি" },
+              { key: "voiceCallRatePerMinBdt", icon: "📞", label: "ভয়েস কল / মিনিট" },
             ].map((item) => {
               const val = config[item.key as keyof ConfigDTO] as string;
               return (
@@ -369,6 +454,115 @@ export default function AdminMeteringPanel() {
             </button>
           </div>
 
+          {/* Token Quota System Controls */}
+          <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
+                  🎟️ AI টোকেন কোটা সিস্টেম (কম হলে অটো-বন্ধ, অনুমোদনে অটো-চালু)
+                </h3>
+                <p className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5">
+                  উদাহরণ: {config.starterTokens} টোকেন দিয়ে প্রতি মেসেজে {config.tokensPerMessage} টোকেন কাটলে — বাকি টোকেন {config.tokensPerMessage}-এর কম হলেই (যেমন {Math.max(0, config.tokensPerMessage - 1)} বাকি) AI স্বয়ংক্রিয়ভাবে বন্ধ হয়ে রিচার্জ চাইবে।
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!schemaReady || saving}
+                onClick={() => void saveConfig({ tokenSystemEnabled: !config.tokenSystemEnabled })}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50 ${
+                  config.tokenSystemEnabled
+                    ? "bg-indigo-600 text-white"
+                    : "bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                }`}
+              >
+                {config.tokenSystemEnabled ? "✓ টোকেন সিস্টেম চালু" : "○ টোকেন সিস্টেম বন্ধ"}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  প্রতি মেসেজে কয় টোকেন কাটবে
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  value={config.tokensPerMessage}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, tokensPerMessage: Math.max(1, Number(e.target.value) || 1) }))}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  নতুন মার্চেন্ট ফ্রি স্টার্টার টোকেন
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={config.starterTokens}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, starterTokens: Math.max(0, Number(e.target.value) || 0) }))}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  প্রতি ৳১ রিচার্জে কত টোকেন
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={config.tokensPerBdt}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, tokensPerBdt: Math.max(1, Number(e.target.value) || 1) }))}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono font-bold"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Super Admin Editable Manual Payment Numbers */}
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-3 text-xs">
+            <h3 className="font-bold text-emerald-900 dark:text-emerald-200">
+              📱 পেমেন্ট রিসিভ নম্বর (সরাসরি /admin থেকেই সেট করুন — .env বদলাতে হবে না)
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <input
+                type="text"
+                placeholder="bKash নম্বর (যেমন: 017XXXXXXXX)"
+                value={config.manualBkashNumber}
+                onChange={(e) => setConfig((prev) => ({ ...prev, manualBkashNumber: e.target.value }))}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+              />
+              <input
+                type="text"
+                placeholder="Nagad নম্বর"
+                value={config.manualNagadNumber}
+                onChange={(e) => setConfig((prev) => ({ ...prev, manualNagadNumber: e.target.value }))}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+              />
+              <input
+                type="text"
+                placeholder="Rocket নম্বর"
+                value={config.manualRocketNumber}
+                onChange={(e) => setConfig((prev) => ({ ...prev, manualRocketNumber: e.target.value }))}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono"
+              />
+              <input
+                type="text"
+                placeholder="ব্যাংক তথ্য (নাম, অ্যাকাউন্ট)"
+                value={config.manualBankInfo}
+                onChange={(e) => setConfig((prev) => ({ ...prev, manualBankInfo: e.target.value }))}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+              />
+            </div>
+            <input
+              type="text"
+              placeholder="মার্চেন্টের জন্য নির্দেশনা (যেমন: Send Money করে TrxID দিন, ১০ মিনিটে চালু হবে)"
+              value={config.manualPaymentNote}
+              onChange={(e) => setConfig((prev) => ({ ...prev, manualPaymentNote: e.target.value }))}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+            />
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {config.updatedByEmail ? `শেষ আপডেট: ${config.updatedByEmail}` : "ডিফল্ট রেট সেট আছে"}
@@ -379,7 +573,7 @@ export default function AdminMeteringPanel() {
               onClick={() => void saveConfig()}
               className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50 transition"
             >
-              {saving ? "সেভ হচ্ছে…" : "💾 রেট ও সেটিংস সেভ করুন"}
+              {saving ? "সেভ হচ্ছে…" : "💾 রেট, টোকেন ও পেমেন্ট নম্বর সেভ করুন"}
             </button>
           </div>
 
@@ -393,11 +587,11 @@ export default function AdminMeteringPanel() {
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 dark:bg-slate-950 text-[10px] uppercase text-slate-500">
                     <tr>
-                      <th className="px-3 py-2.5">স্টোর</th>
-                      <th className="px-3 py-2.5">ব্যালেন্স</th>
-                      <th className="px-3 py-2.5">মোট খরচ</th>
-                      <th className="px-3 py-2.5">স্ট্যাটাস</th>
-                      <th className="px-3 py-2.5 text-right">+/- ক্রেডিট</th>
+                      <th className="px-3 py-2.5">দোকান / ইউজার</th>
+                      <th className="px-3 py-2.5">কয়েন মোড (আলাদা)</th>
+                      <th className="px-3 py-2.5">প্রতি মেসেজে কয়েন</th>
+                      <th className="px-3 py-2.5">বাকি কয়েন / ৳</th>
+                      <th className="px-3 py-2.5 text-right">দ্রুত +কয়েন / +৳</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -407,41 +601,96 @@ export default function AdminMeteringPanel() {
                           {w.workspaceName}
                           <span className="ml-1.5 text-[10px] font-mono text-slate-400 uppercase">{w.plan}</span>
                         </td>
-                        <td className="px-3 py-2.5 font-mono font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                          ৳{Number(w.balanceBdt).toFixed(2)}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          ৳{Number(w.totalSpentBdt).toFixed(2)}
-                        </td>
-                        <td className="px-3 py-2.5">
+                        <td className="px-3 py-2.5 whitespace-nowrap">
                           <select
                             disabled={busyWs === w.workspaceId}
-                            value={w.meteringOverride}
-                            onChange={(e) => void updateOverride(w.workspaceId, e.target.value as MeteringOverride)}
-                            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+                            value={w.tokenSystemOverride}
+                            onChange={(e) =>
+                              void updateTokenPolicy(
+                                w.workspaceId,
+                                e.target.value as MeteringOverride,
+                                customCosts[w.workspaceId] ?? (w.customTokensPerMessage ? String(w.customTokensPerMessage) : "")
+                              )
+                            }
+                            className="rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-semibold cursor-pointer"
                           >
                             <option value="inherit">গ্লোবাল</option>
-                            <option value="on">● চালু</option>
-                            <option value="off">○ বন্ধ</option>
+                            <option value="on">● চালু (আলাদা)</option>
+                            <option value="off">○ বন্ধ (ফ্রি)</option>
                           </select>
                         </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={1}
+                              max={1000}
+                              placeholder={String(config.tokensPerMessage)}
+                              value={customCosts[w.workspaceId] ?? (w.customTokensPerMessage ? String(w.customTokensPerMessage) : "")}
+                              onChange={(e) => setCustomCosts((prev) => ({ ...prev, [w.workspaceId]: e.target.value }))}
+                              className="w-16 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyWs === w.workspaceId}
+                              onClick={() => void updateTokenPolicy(w.workspaceId, w.tokenSystemOverride)}
+                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              সেভ
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-slate-400 mt-0.5">
+                            এখন: {w.effectiveTokenEnabled ? `${w.effectiveTokensPerMessage} কয়েন/মেসেজ` : "বন্ধ"}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`font-mono font-bold ${w.tokenPaused ? "text-rose-600 dark:text-rose-400" : "text-indigo-700 dark:text-indigo-300"}`}>
+                              {w.tokenBalance} কয়েন
+                            </span>
+                            {w.tokenPaused && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 text-[9px] font-bold">
+                                অটো-বন্ধ
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
+                            ৳{Number(w.balanceBdt).toFixed(2)}
+                          </p>
+                        </td>
                         <td className="px-3 py-2.5">
-                          <div className="flex items-center justify-end gap-1.5">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <input
+                              type="number"
+                              step="100"
+                              placeholder="1000"
+                              value={tokenDeltas[w.workspaceId] ?? ""}
+                              onChange={(e) => setTokenDeltas((prev) => ({ ...prev, [w.workspaceId]: e.target.value }))}
+                              className="w-16 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-900 dark:text-white"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyWs === w.workspaceId || !tokenDeltas[w.workspaceId]}
+                              onClick={() => void adjustTokens(w.workspaceId)}
+                              className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                            >
+                              +কয়েন
+                            </button>
                             <input
                               type="number"
                               step="10"
                               placeholder="৳100"
                               value={topupAmounts[w.workspaceId] ?? ""}
                               onChange={(e) => setTopupAmounts((prev) => ({ ...prev, [w.workspaceId]: e.target.value }))}
-                              className="w-20 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-900 dark:text-white"
+                              className="w-16 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-900 dark:text-white"
                             />
                             <button
                               type="button"
                               disabled={busyWs === w.workspaceId || !topupAmounts[w.workspaceId]}
                               onClick={() => void adjustWallet(w.workspaceId)}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40"
+                              className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40"
                             >
-                              যোগ
+                              +৳
                             </button>
                           </div>
                         </td>

@@ -4,7 +4,7 @@ import { resolveWorkspaceByExternalChannelId } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { contacts, conversations, messages } from "@/db/schema.channels";
 import { aiAgents } from "@/db/schema.ai";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { enqueueMessageProcessing } from "@/lib/queue/events";
 
 /**
@@ -63,29 +63,50 @@ export async function POST(request: NextRequest) {
 
       for (const waMessage of value.messages ?? []) {
         const senderPhone: string | undefined = waMessage.from;
+        const extMsgId: string | null = waMessage.id ?? null;
         let text: string = waMessage.text?.body || "";
         const attachments: Array<{ type: "image" | "audio" | "file"; url: string; mimeType?: string }> = [];
 
-        if (waMessage.type === "image" && waMessage.image) {
+        if (waMessage.type === "interactive" && waMessage.interactive) {
+          text =
+            waMessage.interactive.button_reply?.title ||
+            waMessage.interactive.list_reply?.title ||
+            text;
+        } else if (waMessage.type === "image" && waMessage.image) {
           text = waMessage.image.caption || text || "কাস্টমার একটি ছবি পাঠিয়েছেন";
-          attachments.push({
-            type: "image",
-            url: waMessage.image.id ? `whatsapp:media:${waMessage.image.id}` : "",
-            mimeType: waMessage.image.mime_type,
-          });
+          if (waMessage.image.id) {
+            attachments.push({
+              type: "image",
+              url: `whatsapp:media:${waMessage.image.id}`,
+              mimeType: waMessage.image.mime_type,
+            });
+          }
         } else if ((waMessage.type === "audio" || waMessage.type === "voice") && (waMessage.audio || waMessage.voice)) {
           const audioObj = waMessage.audio || waMessage.voice;
           text = text || "কাস্টমার একটি ভয়েস মেসেজ পাঠিয়েছেন";
-          attachments.push({
-            type: "audio",
-            url: audioObj.id ? `whatsapp:media:${audioObj.id}` : "",
-            mimeType: audioObj.mime_type,
-          });
+          if (audioObj.id) {
+            attachments.push({
+              type: "audio",
+              url: `whatsapp:media:${audioObj.id}`,
+              mimeType: audioObj.mime_type,
+            });
+          }
         }
 
         if (!senderPhone || (!text && attachments.length === 0)) continue;
 
+        // Deduplicate retried webhook deliveries
+        if (extMsgId) {
+          const [dup] = await db
+            .select({ id: messages.id })
+            .from(messages)
+            .where(and(eq(messages.workspaceId, channel.workspaceId), eq(messages.externalMessageId, extMsgId)))
+            .limit(1);
+          if (dup) continue;
+        }
+
         const contactProfile = (value.contacts ?? []).find((c: { wa_id: string }) => c.wa_id === senderPhone);
+        const profileName: string | undefined = contactProfile?.profile?.name || undefined;
 
         const [contact] = await db
           .insert(contacts)
@@ -93,27 +114,28 @@ export async function POST(request: NextRequest) {
             workspaceId: channel.workspaceId,
             channelId: channel.id,
             externalContactId: senderPhone,
-            displayName: contactProfile?.profile?.name ?? null,
+            displayName: profileName ?? null,
           })
           .onConflictDoUpdate({
             target: [contacts.workspaceId, contacts.channelId, contacts.externalContactId],
-            set: { displayName: contactProfile?.profile?.name ?? null },
+            set: profileName ? { displayName: profileName } : { externalContactId: senderPhone },
           })
           .returning({ id: contacts.id });
 
         if (!contact) continue;
 
+        // Find latest conversation for this contact; auto-reopen if resolved
         const [existing] = await db
-          .select({ id: conversations.id, mode: conversations.mode })
+          .select({ id: conversations.id, mode: conversations.mode, status: conversations.status })
           .from(conversations)
           .where(
             and(
               eq(conversations.workspaceId, channel.workspaceId),
               eq(conversations.channelId, channel.id),
-              eq(conversations.contactId, contact.id),
-              eq(conversations.status, "open")
+              eq(conversations.contactId, contact.id)
             )
           )
+          .orderBy(desc(conversations.lastMessageAt))
           .limit(1);
 
         let conversationId = existing?.id;
@@ -126,6 +148,11 @@ export async function POST(request: NextRequest) {
             .returning({ id: conversations.id, mode: conversations.mode });
           conversationId = created?.id;
           mode = created?.mode ?? "ai";
+        } else if (existing?.status === "resolved") {
+          await db
+            .update(conversations)
+            .set({ status: "open", snoozeUntil: null })
+            .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, channel.workspaceId)));
         }
         if (!conversationId) continue;
 
@@ -135,17 +162,13 @@ export async function POST(request: NextRequest) {
           senderType: "customer",
           content: text,
           attachments,
-          externalMessageId: waMessage.id ?? null,
+          externalMessageId: extMsgId,
         });
 
-        await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
-
-        // Dot (.) Quick Human Takeover Toggle (matches Facebook Messenger flow)
-        if (text.trim() === ".") {
-          const nextMode = mode === "ai" ? "human" : "ai";
-          await db.update(conversations).set({ mode: nextMode }).where(eq(conversations.id, conversationId));
-          continue;
-        }
+        await db
+          .update(conversations)
+          .set({ lastMessageAt: new Date() })
+          .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, channel.workspaceId)));
 
         if (!channel.aiReplyEnabled || mode === "human" || mode === "paused") continue;
 

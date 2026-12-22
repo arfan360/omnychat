@@ -7,6 +7,7 @@ import { createMistral } from "@ai-sdk/mistral";
 import { createCohere } from "@ai-sdk/cohere";
 import { db } from "@/db";
 import { aiProviderKeys } from "@/db/schema.ai";
+import { notifications } from "@/db/schema.v4";
 import { and, eq } from "drizzle-orm";
 import { decryptSecret } from "@/lib/security/encryption";
 import { z } from "zod";
@@ -113,12 +114,10 @@ export const PROVIDER_REGISTRY: ProviderInfo[] = [
     defaultModel: "gemini-flash-lite-latest",
     models: [
       "gemini-flash-lite-latest",
-      "gemini-3.5-flash-lite",
       "gemini-flash-latest",
-      "gemini-3.8-flash",
-      "gemini-3.5-flash",
-      "gemini-3.7-flash",
-      "gemini-3.6-flash",
+      "gemini-2.5-flash",
+      "gemini-2.5-flash-lite",
+      "gemini-2.0-flash",
     ],
     keyPrefixes: ["AQ.", "AIza"],
     keyPlaceholder: "AQ.Ab… / AIzaSy…",
@@ -291,7 +290,8 @@ export async function getWorkspaceProviderKeys(
     for (const row of rows) {
       try {
         const apiKey = decryptSecret({ ciphertext: row.encryptedKey, iv: row.keyIv, tag: row.keyTag });
-        const [, model] = row.label.includes(":") ? row.label.split(":") : [null, undefined];
+        const colonIdx = row.label.indexOf(":");
+        const model = colonIdx >= 0 ? row.label.slice(colonIdx + 1).trim() || undefined : undefined;
         records.push({ id: row.id, provider: row.provider as AiProviderName, apiKey, model });
       } catch (decErr) {
         console.warn(`[AI Provider] Skipping undecryptable key ${row.id}:`, decErr);
@@ -344,8 +344,8 @@ const PROVIDER_COST_RANK: Record<AiProviderName, number> = {
 
 export const PROVIDER_TIER_MODELS: Partial<Record<AiProviderName, Record<TaskComplexity, string[]>>> = {
   google: {
-    fast: ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash"],
-    balanced: ["gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-3.5-flash-lite"],
+    fast: ["gemini-flash-lite-latest", "gemini-2.5-flash-lite", "gemini-2.5-flash"],
+    balanced: ["gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-flash-latest"],
     power: ["gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest"],
   },
   openai: {
@@ -486,6 +486,29 @@ export async function completeForWorkspace(
   };
   const markModelFailed = (p: string, m: string, cooldownMs = 60_000) => {
     failedModelCache.set(`${p}:${m}`, Date.now() + cooldownMs);
+  };
+
+  // Notify merchant at most once per 30 minutes when their own API key hits quota/429
+  const notifyKeyQuotaExhausted = (wsId: string, providerName: AiProviderName) => {
+    const alertCache =
+      (globalThis as unknown as { _quotaAlertCache?: Map<string, number> })._quotaAlertCache ||
+      new Map<string, number>();
+    (globalThis as unknown as { _quotaAlertCache?: Map<string, number> })._quotaAlertCache = alertCache;
+    const key = `${wsId}:${providerName}`;
+    const nextAllowed = alertCache.get(key) ?? 0;
+    if (Date.now() < nextAllowed) return;
+    alertCache.set(key, Date.now() + 30 * 60_000);
+    const label = PROVIDER_REGISTRY.find((p) => p.id === providerName)?.name || providerName;
+    void db
+      .insert(notifications)
+      .values({
+        workspaceId: wsId,
+        type: "api_key_quota",
+        title: `⚠️ আপনার ${label} API Key-এর কোটা শেষ!`,
+        body: `আপনার যুক্ত করা ${label} API Key-এর দৈনিক লিমিট/কোটা শেষ হয়ে গেছে। AI নিরবচ্ছিন্ন রাখতে Settings → AI Provider পাতায় গিয়ে নতুন কী অথবা একটি ব্যাকআপ কী (যেমন Groq/OpenRouter) যোগ করুন।`,
+        linkUrl: "/settings",
+      })
+      .catch(() => {});
   };
 
   const modelsToTry: string[] = [];
@@ -697,6 +720,10 @@ export async function completeForWorkspace(
         if (currentModelId !== modelsToTry[modelsToTry.length - 1]) {
           console.warn(`[AI Provider] ${currentModelId} failed (${errStr.slice(0, 100)}), auto-falling back to next model...`);
           continue;
+        }
+        // All models under this merchant's own key exhausted quota/429 -> alert merchant!
+        if (!keyRecord.id.startsWith("env-") && (statusCode === 429 || errStr.includes("quota") || errStr.includes("resource_exhausted") || errStr.includes("rate limit"))) {
+          notifyKeyQuotaExhausted(workspaceId, keyRecord.provider);
         }
       }
 

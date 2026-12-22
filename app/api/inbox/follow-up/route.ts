@@ -126,16 +126,21 @@ export async function POST(req: NextRequest) {
   }
 
   if (payload.action === "cancel") {
-    await db
+    const cancelled = await db
       .update(pendingAiActions)
       .set({ status: "rejected", decidedBy: session.userId, decidedAt: new Date() })
       .where(
         and(
           eq(pendingAiActions.id, payload.id),
           eq(pendingAiActions.workspaceId, workspaceId),
-          eq(pendingAiActions.toolName, "scheduled_followup")
+          eq(pendingAiActions.toolName, "scheduled_followup"),
+          eq(pendingAiActions.status, "pending")
         )
-      );
+      )
+      .returning({ id: pendingAiActions.id });
+    if (cancelled.length === 0) {
+      return NextResponse.json({ error: "Follow-up not found or already processed" }, { status: 404 });
+    }
     return NextResponse.json({ ok: true });
   }
 
@@ -158,8 +163,16 @@ export async function POST(req: NextRequest) {
 
   for (const row of pendingRows) {
     const data = row.payload as { messageText?: string; sendAt?: string };
-    const dueMs = data?.sendAt ? new Date(data.sendAt).getTime() : 0;
-    if (!row.conversationId || !data?.messageText || dueMs > now) continue;
+    const dueMs = data?.sendAt ? new Date(data.sendAt).getTime() : NaN;
+    if (!row.conversationId || !data?.messageText || !Number.isFinite(dueMs) || dueMs > now) continue;
+
+    // Atomically claim row before outbound send so concurrent requests never double-send
+    const claimed = await db
+      .update(pendingAiActions)
+      .set({ status: "approved", decidedBy: session.userId, decidedAt: new Date() })
+      .where(and(eq(pendingAiActions.id, row.id), eq(pendingAiActions.workspaceId, workspaceId), eq(pendingAiActions.status, "pending")))
+      .returning({ id: pendingAiActions.id });
+    if (claimed.length === 0) continue;
 
     const dispatch = await sendOutboundConversationMessage(workspaceId, row.conversationId, data.messageText);
     await db.insert(messages).values({
@@ -171,14 +184,12 @@ export async function POST(req: NextRequest) {
       deliveryStatus: dispatch.ok ? "delivered" : "failed",
     });
 
-    await db
-      .update(pendingAiActions)
-      .set({
-        status: dispatch.ok ? "approved" : "expired",
-        decidedBy: session.userId,
-        decidedAt: new Date(),
-      })
-      .where(and(eq(pendingAiActions.id, row.id), eq(pendingAiActions.workspaceId, workspaceId)));
+    if (!dispatch.ok) {
+      await db
+        .update(pendingAiActions)
+        .set({ status: "rejected", decidedAt: new Date() })
+        .where(and(eq(pendingAiActions.id, row.id), eq(pendingAiActions.workspaceId, workspaceId)));
+    }
 
     await db
       .update(conversations)

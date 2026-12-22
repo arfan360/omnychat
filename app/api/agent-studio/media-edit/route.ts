@@ -37,6 +37,7 @@ const BodySchema = z.discriminatedUnion("action", [
     filePath: z.string().min(1).max(600),
     operation: z.enum([
       "trim",
+      "trim_subtitle",
       "resize",
       "speed",
       "mute",
@@ -50,6 +51,7 @@ const BodySchema = z.discriminatedUnion("action", [
     startTime: z.string().optional(),
     endTime: z.string().optional(),
     duration: z.number().positive().optional(),
+    subtitleText: z.string().max(50_000).optional(),
     preset: z.enum(["youtube_16_9", "shorts_9_16", "reels_9_16", "square_1_1", "hd_720p"]).optional(),
     width: z.number().int().optional(),
     height: z.number().int().optional(),

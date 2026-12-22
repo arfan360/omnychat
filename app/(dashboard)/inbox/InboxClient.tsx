@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 
 export interface ConversationItem {
   id: string;
+  status?: "open" | "pending" | "resolved";
   mode: "ai" | "human" | "ai_and_human" | "paused";
   lastMessageAt: string;
   assignedAgentUserId?: string | null;
@@ -94,7 +95,9 @@ export default function InboxClient({
   const router = useRouter();
   const [convList, setConvList] = useState<ConversationItem[]>(initialConversations);
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId);
-  const [listFilter, setListFilter] = useState<"all" | "mine" | "unassigned" | "later">("all");
+  const [listFilter, setListFilter] = useState<"all" | "mine" | "unassigned" | "later" | "done">("all");
+  const [togglingStatus, setTogglingStatus] = useState(false);
+  const [serverSearchResults, setServerSearchResults] = useState<ConversationItem[] | null>(null);
   const [assignMenuOpen, setAssignMenuOpen] = useState(false);
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
   const [followUpText, setFollowUpText] = useState("");
@@ -476,14 +479,67 @@ export default function InboxClient({
     }
   };
 
-  const mineCount = convList.filter((c) => c.assignedAgentUserId === currentUserId).length;
-  const unassignedCount = convList.filter((c) => !c.assignedAgentUserId).length;
-  const laterCount = convList.filter((c) => Boolean(c.snoozeUntil)).length;
+  // Debounced server-side search across contact name, phone, order number, and message body
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/inbox/conversations?q=${encodeURIComponent(q)}&status=all`);
+        const data = await res.json();
+        if (res.ok && Array.isArray(data.conversations)) {
+          setServerSearchResults(
+            data.conversations.map((c: ConversationItem) => ({
+              ...c,
+              lastMessageAt: typeof c.lastMessageAt === "string" ? c.lastMessageAt : new Date(c.lastMessageAt).toISOString(),
+            }))
+          );
+        }
+      } catch {
+        // Fallback to local filter cleanly
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
-  const filteredConversations = convList.filter((c) => {
-    if (listFilter === "mine" && c.assignedAgentUserId !== currentUserId) return false;
-    if (listFilter === "unassigned" && c.assignedAgentUserId) return false;
-    if (listFilter === "later" && !c.snoozeUntil) return false;
+  const handleToggleResolved = async () => {
+    if (!selectedConv) return;
+    const nextStatus = selectedConv.status === "resolved" ? "open" : "resolved";
+    setTogglingStatus(true);
+    try {
+      const res = await fetch("/api/inbox/mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: selectedConv.id, status: nextStatus }),
+      });
+      if (res.ok) {
+        setConvList((prev) =>
+          prev.map((c) => (c.id === selectedConv.id ? { ...c, status: nextStatus } : c))
+        );
+      }
+    } finally {
+      setTogglingStatus(false);
+    }
+  };
+
+  const openList = convList.filter((c) => c.status !== "resolved");
+  const doneCount = convList.filter((c) => c.status === "resolved").length;
+  const mineCount = openList.filter((c) => c.assignedAgentUserId === currentUserId).length;
+  const unassignedCount = openList.filter((c) => !c.assignedAgentUserId).length;
+  const laterCount = openList.filter((c) => Boolean(c.snoozeUntil)).length;
+
+  const baseList = serverSearchResults !== null ? serverSearchResults : convList;
+  const filteredConversations = baseList.filter((c) => {
+    if (serverSearchResults === null) {
+      if (listFilter === "done") return c.status === "resolved";
+      if (c.status === "resolved") return false;
+      if (listFilter === "mine" && c.assignedAgentUserId !== currentUserId) return false;
+      if (listFilter === "unassigned" && c.assignedAgentUserId) return false;
+      if (listFilter === "later" && !c.snoozeUntil) return false;
+    }
+    if (serverSearchResults !== null) return true;
     const query = searchQuery.toLowerCase().trim();
     if (!query) return true;
     const name = (c.contactName || c.contactExternalId).toLowerCase();
@@ -540,18 +596,23 @@ export default function InboxClient({
         <div className="p-3 border-b border-neutral-200 dark:border-neutral-800 space-y-2">
           <input
             type="text"
-            placeholder="খুঁজুন..."
+            placeholder="নাম, ফোন, অর্ডার নং বা মেসেজ খুঁজুন..."
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setSearchQuery(val);
+              if (val.trim().length < 2) setServerSearchResults(null);
+            }}
             className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/30"
           />
           <div className="flex items-center gap-1 overflow-x-auto text-[10px]">
             {(
               [
-                { id: "all", label: `সব (${convList.length})` },
+                { id: "all", label: `সব (${openList.length})` },
                 { id: "mine", label: `আমার (${mineCount})` },
                 { id: "unassigned", label: `খালি (${unassignedCount})` },
-                { id: "later", label: `⏰ Later (${laterCount})` },
+                { id: "later", label: `⏰ (${laterCount})` },
+                { id: "done", label: `✓ Done (${doneCount})` },
               ] as const
             ).map((tab) => (
               <button
@@ -657,8 +718,21 @@ export default function InboxClient({
                 </div>
               </div>
 
-              {/* Action Controls: Mode Switch & Delete Actions */}
+              {/* Action Controls: Done / Mode Switch & Delete Actions */}
               <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={handleToggleResolved}
+                  disabled={togglingStatus}
+                  title={selectedConv.status === "resolved" ? "Reopen chat" : "Mark as Done"}
+                  className={`text-[11px] px-2 py-1.5 rounded-lg font-medium border transition cursor-pointer flex items-center gap-1 ${
+                    selectedConv.status === "resolved"
+                      ? "bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800"
+                      : "bg-neutral-50 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-emerald-50 hover:text-emerald-700"
+                  }`}
+                >
+                  <span>{selectedConv.status === "resolved" ? "↩️" : "✓"}</span>
+                  <span className="hidden sm:inline">{selectedConv.status === "resolved" ? "Reopen" : "Done"}</span>
+                </button>
                 {/* Mode Indicator & Switch */}
                 <button
                   onClick={handleToggleMode}

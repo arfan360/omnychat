@@ -312,6 +312,49 @@ export default function WidgetPage({
     callStatusRef.current = callStatus;
   }, [callStatus]);
 
+  // Poll GET /api/widget/chat every 4s for live human moderator replies
+  useEffect(() => {
+    if (!workspaceId || !conversationId) return;
+    let cancelled = false;
+    let lastSeenIso = new Date(Date.now() - 5000).toISOString();
+    const seenIds = new Set<string>();
+
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `/api/widget/chat?workspaceId=${encodeURIComponent(workspaceId)}&conversationId=${encodeURIComponent(conversationId)}&after=${encodeURIComponent(lastSeenIso)}`
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const incoming = Array.isArray(data.messages) ? data.messages : [];
+        const humanReplies: Message[] = [];
+        for (const m of incoming) {
+          if (m.createdAt && m.createdAt > lastSeenIso) lastSeenIso = m.createdAt;
+          if (m.senderType !== "human" && m.senderType !== "system") continue;
+          if (seenIds.has(m.id)) continue;
+          seenIds.add(m.id);
+          humanReplies.push({
+            id: `srv-${m.id}`,
+            sender: "human",
+            text: m.content,
+            timestamp: new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          });
+        }
+        if (humanReplies.length > 0 && !cancelled) {
+          setMessages((prev) => [...prev, ...humanReplies]);
+        }
+      } catch {
+        // Silent retry on next interval
+      }
+    };
+
+    const id = window.setInterval(poll, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [workspaceId, conversationId]);
+
   // ─── Text Chat Message Sending ───────────────────────────────────────────
   const handleSend = async (textToSend?: string, imageToSend?: string | null) => {
     const text = textToSend !== undefined ? textToSend : inputText;
@@ -346,8 +389,14 @@ export default function WidgetPage({
       });
 
       const data = await res.json();
+      if (res.ok && data.conversationId) {
+        setConversationId(data.conversationId);
+      }
+      if (res.ok && data.isHuman && !data.reply) {
+        // Human moderator mode is active — do NOT show an AI error bubble
+        return;
+      }
       if (res.ok && data.reply) {
-        if (data.conversationId) setConversationId(data.conversationId);
         const aiMsg: Message = {
           id: String(Date.now() + 1),
           sender: data.isHuman ? "human" : "ai",

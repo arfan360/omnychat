@@ -98,6 +98,10 @@ export async function saveLogisticsIntegration(
           status = "error";
           lastError = `Steadfast যাচাই ব্যর্থ (${res.status})`;
         }
+      } else if (params.type === "courier_redx") {
+        // Honest status: RedX live API client is not implemented yet (do NOT fake "connected")
+        status = "error";
+        lastError = "RedX API ক্লায়েন্ট এখনো তৈরি হয়নি — Phase 2-তে যুক্ত হবে।";
       }
     } catch (err) {
       status = "error";

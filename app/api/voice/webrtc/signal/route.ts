@@ -5,6 +5,7 @@ import { and, asc, eq, gte, lt, notInArray, count } from "drizzle-orm";
 import { z } from "zod";
 import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { throttle } from "@/lib/rate-limit";
 
 const ENDED_STATUSES = ["completed", "failed", "missed"] as const;
 const MAX_SIGNALS_PER_CALL = 128;
@@ -55,6 +56,19 @@ export async function GET(req: NextRequest) {
 
   if (role === "agent" && !(await assertAgentPeer(callId))) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  if (role === "customer") {
+    const throttled = throttle(req, "webrtc:get", 120, 60_000, callId);
+    if (throttled) return throttled;
+    const [activeCall] = await db
+      .select({ id: aiCalls.id })
+      .from(aiCalls)
+      .where(and(eq(aiCalls.id, callId), notInArray(aiCalls.status, [...ENDED_STATUSES])))
+      .limit(1);
+    if (!activeCall) {
+      return NextResponse.json({ error: "Call not found or already ended" }, { status: 410 });
+    }
   }
 
   const targetSender = role === "agent" ? "customer" : "agent";
@@ -113,6 +127,11 @@ export async function POST(req: NextRequest) {
 
   if (role === "agent" && !(await assertAgentPeer(callId))) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  if (role === "customer") {
+    const throttled = throttle(req, "webrtc:post", 60, 60_000, callId);
+    if (throttled) return throttled;
   }
 
   // Enforce per-call ceiling so anonymous peers cannot flood the table

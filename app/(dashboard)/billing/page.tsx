@@ -57,6 +57,10 @@ interface MeteringData {
     balancedRateBdt: string;
     powerRateBdt: string;
     chargeWhenOwnKey: boolean;
+    tokenSystemEnabled?: boolean;
+    tokensPerMessage?: number;
+    starterTokens?: number;
+    tokensPerBdt?: number;
   };
   wallet: {
     balanceBdt: string;
@@ -64,6 +68,13 @@ interface MeteringData {
     totalTopupBdt: string;
     meteringOverride: string;
     customRateMultiplier: string;
+    effectiveTokenEnabled?: boolean;
+    effectiveTokensPerMessage?: number;
+    tokenBalance?: number;
+    totalTokensGranted?: number;
+    totalTokensUsed?: number;
+    tokenPaused?: boolean;
+    tokenPausedReason?: string | null;
   };
   stats: {
     todayReplies: number;
@@ -82,6 +93,7 @@ interface GatewayInfo {
     nagad: string;
     rocket: string;
     bank: string;
+    note?: string;
   };
 }
 
@@ -285,6 +297,62 @@ export default function BillingPage() {
         </div>
       )}
 
+      {/* Low / Zero Balance or Exhausted Token Recharge Request Banner */}
+      {(((metering?.wallet.effectiveTokenEnabled ?? metering?.config.tokenSystemEnabled)) &&
+        (metering?.wallet.tokenPaused ||
+          (metering?.wallet.tokenBalance ?? 0) < (metering?.wallet.effectiveTokensPerMessage ?? metering?.config.tokensPerMessage ?? 1)) ||
+        (meteringOn && metering && Number(metering.wallet.balanceBdt) <= 10)) && (
+        <div className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-rose-800 dark:text-rose-200">
+            <p className="font-bold">
+              {(metering?.wallet.effectiveTokenEnabled ?? metering?.config.tokenSystemEnabled) &&
+              (metering?.wallet.tokenPaused ||
+                (metering?.wallet.tokenBalance ?? 0) < (metering?.wallet.effectiveTokensPerMessage ?? metering?.config.tokensPerMessage ?? 1))
+                ? `🛑 আপনার কয়েন/টোকেন শেষ হয়ে গেছে (বাকি ${metering?.wallet.tokenBalance ?? 0}, প্রতি মেসেজে ${metering?.wallet.effectiveTokensPerMessage ?? metering?.config.tokensPerMessage ?? 1} কয়েন লাগে) — AI স্বয়ংক্রিয়ভাবে বন্ধ!`
+                : Number(metering?.wallet.balanceBdt ?? 0) <= 0
+                ? "🛑 আপনার AI ওয়ালেট ব্যালেন্স শেষ!"
+                : "⚠️ আপনার AI কয়েন/ওয়ালেট ব্যালেন্স প্রায় শেষ!"}
+            </p>
+            <p className="mt-0.5 opacity-90">
+              AI রিপ্লাই পুনরায় চালু রাখতে bKash / Nagad / Rocket / Bank-এ টাকা পাঠিয়ে রিচার্জ অনুরোধ জমা দিন। অ্যাডমিন অনুমোদন করলেই স্বয়ংক্রিয়ভাবে চালু হবে।
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedTarget("wallet_topup")}
+            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer shrink-0"
+          >
+            💰 এখনই রিচার্জ অনুরোধ পাঠান
+          </button>
+        </div>
+      )}
+
+      {/* Token Quota Card (uses this store's OWN independent coin policy!) */}
+      {(metering?.wallet.effectiveTokenEnabled ?? metering?.config.tokenSystemEnabled) && metering && (
+        <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <p className="font-bold text-indigo-950 dark:text-indigo-200">
+              🎟️ AI কয়েন/টোকেন ব্যালেন্স: <span className="font-mono text-lg">{metering.wallet.tokenBalance ?? 0}</span>
+              {metering.wallet.tokenPaused && (
+                <span className="ml-2 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 text-[10px]">
+                  অটো-বন্ধ
+                </span>
+              )}
+            </p>
+            <p className="text-indigo-700 dark:text-indigo-300 mt-0.5">
+              প্রতি মেসেজে <strong>{metering.wallet.effectiveTokensPerMessage ?? metering.config.tokensPerMessage ?? 1}</strong> কয়েন কাটবে · মোট ব্যবহৃত: {metering.wallet.totalTokensUsed ?? 0}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedTarget("wallet_topup")}
+            className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+          >
+            + টোকেন রিচার্জ
+          </button>
+        </div>
+      )}
+
       {/* Hero Wallet & Savings Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-neutral-900 p-4 space-y-1">
@@ -433,6 +501,11 @@ export default function BillingPage() {
                       </span>
                     </button>
                   ))}
+                {gateways.manualAccounts.note && (
+                  <p className="w-full text-[11px] text-emerald-700 dark:text-emerald-300 mt-1">
+                    ℹ️ {gateways.manualAccounts.note}
+                  </p>
+                )}
               </div>
             )}
 
@@ -605,26 +678,41 @@ export default function BillingPage() {
           </div>
           <div className="divide-y divide-slate-100 dark:divide-neutral-800 text-xs">
             {payments.map((pay) => (
-              <div key={pay.id} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {pay.planSlug === "wallet_topup" ? "💰 ওয়ালেট রিচার্জ" : pay.planSlug.toUpperCase()}
-                  </span>
-                  <span className="text-slate-500 ml-2 font-mono">
-                    ৳{Number(pay.amountBdt).toLocaleString("en-US")} · {pay.paymentMethod.toUpperCase()} · {pay.trxId}
+              <div key={pay.id} className="px-4 py-3 space-y-1.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {pay.planSlug === "wallet_topup" || pay.planSlug === "token_topup"
+                        ? "💰 ওয়ালেট / টোকেন রিচার্জ"
+                        : pay.planSlug.toUpperCase()}
+                    </span>
+                    <span className="text-slate-500 ml-2 font-mono">
+                      ৳{Number(pay.amountBdt).toLocaleString("en-US")} · {pay.paymentMethod.toUpperCase()} · {pay.trxId}
+                    </span>
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full self-start sm:self-auto ${
+                      pay.status === "approved"
+                        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                        : pay.status === "pending"
+                        ? "bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                        : "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
+                    }`}
+                  >
+                    {pay.status === "approved" ? "✓ অনুমোদিত" : pay.status === "pending" ? "⏳ যাচাই চলছে" : "✕ প্রত্যাখ্যাত"}
                   </span>
                 </div>
-                <span
-                  className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full self-start sm:self-auto ${
-                    pay.status === "approved"
-                      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                      : pay.status === "pending"
-                      ? "bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
-                      : "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
-                  }`}
-                >
-                  {pay.status === "approved" ? "✓ অনুমোদিত" : pay.status === "pending" ? "⏳ যাচাই চলছে" : "✕ প্রত্যাখ্যাত"}
-                </span>
+                {pay.adminNote && (
+                  <p
+                    className={`text-[11px] px-3 py-1.5 rounded-lg border ${
+                      pay.status === "rejected"
+                        ? "bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+                        : "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                    }`}
+                  >
+                    <strong>{pay.status === "rejected" ? "বাতিলের কারণ:" : "অ্যাডমিন নোট:"}</strong> {pay.adminNote}
+                  </p>
+                )}
               </div>
             ))}
           </div>

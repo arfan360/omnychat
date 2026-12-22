@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getSession } from "@/lib/auth/session";
-import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
+import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { orders } from "@/db/schema.ecommerce";
 import { messages } from "@/db/schema.channels";
@@ -10,6 +10,7 @@ import { and, eq } from "drizzle-orm";
 import { sendCleanPurchaseToMetaCapi } from "@/lib/meta/capi";
 import { getRiskRuleConfig } from "@/lib/ecommerce/risk-rules";
 import { sendOutboundConversationMessage } from "@/lib/messaging/outbound";
+import { restockOrderItems } from "@/lib/ecommerce/orders";
 
 const OrderIdSchema = z.string().uuid();
 const UpdateStatusSchema = z.object({
@@ -22,6 +23,7 @@ const UpdateStatusSchema = z.object({
       "ready_to_ship",
       "in_transit",
       "delivered",
+      "flagged",
       "returned",
       "cancelled",
     ])
@@ -29,7 +31,7 @@ const UpdateStatusSchema = z.object({
   courierStatus: z.string().trim().max(120).optional(),
   cancelReason: z.string().trim().max(400).optional(),
   internalNotes: z.string().trim().max(1000).optional(),
-  paymentStatus: z.enum(["pending", "due", "partial", "paid", "collected", "refunded"]).optional(),
+  paymentStatus: z.enum(["unpaid", "pending", "due", "partial", "paid", "collected", "refunded"]).optional(),
 });
 
 export async function POST(
@@ -43,6 +45,7 @@ export async function POST(
   if (!context) return NextResponse.json({ error: "No workspace" }, { status: 400 });
 
   const wsId = context.activeWorkspace.id;
+  await requireWorkspaceRole(session.userId, wsId, ["owner", "admin", "agent"]);
   const { id } = await params;
   if (!OrderIdSchema.safeParse(id).success) {
     return NextResponse.json({ error: "Invalid order ID" }, { status: 400 });
@@ -73,16 +76,25 @@ export async function POST(
   if (!before) return NextResponse.json({ error: "Order not found" }, { status: 404 });
 
   const updateData: Record<string, unknown> = { updatedAt: new Date() };
-  if (body.status) updateData.status = body.status;
-  if (body.courierStatus) updateData.courierStatus = body.courierStatus;
-  if (body.cancelReason) updateData.cancelReason = body.cancelReason;
-  if (body.internalNotes) updateData.internalNotes = body.internalNotes;
-  if (body.paymentStatus) updateData.paymentStatus = body.paymentStatus;
+  if (body.status !== undefined) updateData.status = body.status;
+  if (body.courierStatus !== undefined) updateData.courierStatus = body.courierStatus || null;
+  if (body.cancelReason !== undefined) updateData.cancelReason = body.cancelReason || null;
+  if (body.internalNotes !== undefined) updateData.internalNotes = body.internalNotes || null;
+  if (body.paymentStatus !== undefined) updateData.paymentStatus = body.paymentStatus;
 
   await db
     .update(orders)
     .set(updateData)
     .where(and(eq(orders.id, id), eq(orders.workspaceId, wsId)));
+
+  // Restore inventory stock once when transitioning into cancelled/returned
+  if (
+    (body.status === "cancelled" || body.status === "returned") &&
+    before.status !== "cancelled" &&
+    before.status !== "returned"
+  ) {
+    await restockOrderItems(wsId, id).catch(() => {});
+  }
 
   // Trigger auto tracking update on transition to `in_transit`
   let trackingNotified = false;
@@ -90,7 +102,9 @@ export async function POST(
     const cfg = await getRiskRuleConfig(wsId).catch(() => null);
     if (cfg?.autoCourierNotifyInTransit !== false) {
       const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/$/, "");
-      const trackLink = appUrl ? `${appUrl}/orders/track/${before.orderNumber}` : `/orders/track/${before.orderNumber}`;
+      const trackLink = appUrl
+        ? `${appUrl}/orders/track/${before.orderNumber}?ws=${wsId}`
+        : `/orders/track/${before.orderNumber}?ws=${wsId}`;
       const transitText = `🚚 সুখবর ${before.customerName}! আপনার অর্ডার #${before.orderNumber} কুরিয়ারে পাঠানো হয়েছে।\nলাইভ ট্র্যাকিং: ${trackLink}`;
       const sent = await sendOutboundConversationMessage(wsId, before.conversationId, transitText).catch(() => ({
         ok: false as const,
