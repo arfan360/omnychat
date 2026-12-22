@@ -476,3 +476,158 @@ The three major enterprise roadmap items have been fully implemented and verifie
    - `MainActivity`: Configuration UI, permission management, live status, and terminal event log.
    - Complete build and pairing instructions in `android/README.md`.
 
+---
+
+## 11. SMS Accounting Feature — বিক্রয় ও হিসাব (Sales & Accounting)
+
+> **Read this section fully before touching any file under `app/(dashboard)/sms-accounting/`, `db/schema.sms.ts`, `lib/sms/`, or `android/app/src/main/java/com/omnichat/gateway/SmsReader.kt`.**
+
+### Purpose
+
+Automatic business sales/payment accounting from Android phone SMS messages.
+A user can import thousands of old Inbox/Sent SMS messages and have new ones
+processed automatically — classifying them as SALE, PAYMENT, RETURN, DUE,
+CANCEL, DELIVERY, ORDER, EXPENSE, OTHER, PERSONAL, or UNKNOWN — then persist
+only the extracted *transaction data* to the existing Neon Postgres database
+under the user's workspace.
+
+### Critical Architecture Rules
+
+1. **Existing project architecture MUST be preserved.** This feature is an
+   extension, NOT a replacement of any existing system.
+2. **Do NOT introduce Supabase.** The project migrated AWAY from Supabase.
+   The archived SQL files in `supabase/_archived_superseded_by_drizzle/` must
+   remain archived — do not resurrect them.
+3. **Do NOT replace the current database (Neon + Drizzle) or backend
+   (Next.js API Routes) or auth (JWT session + `requireWorkspaceRole`).**
+4. **Every new API route touching workspace data must call
+   `requireWorkspaceRole` first** — same as all other routes.
+5. **Every new Drizzle schema table must follow the pattern in
+   `db/schema.voice.ts`**: tenant-scoped with `workspaceId` FK, indexed,
+   in a new file `db/schema.sms.ts` imported into `db/index.ts`.
+6. **Do NOT duplicate existing tables.** The `contacts` table from
+   `db/schema.channels.ts` is reused for customer identity where possible.
+
+### New Database Tables (in `db/schema.sms.ts`)
+
+| Table | Purpose |
+|---|---|
+| `sms_import_sessions` | Tracks each bulk import job (total, processed, found, status, checkpoint) |
+| `sms_raw_inbox` | Stores raw SMS bodies + metadata temporarily during import (for traceability, deleted after confirmed save) |
+| `sms_transactions` | The final parsed business transactions (type, amount, customer, product, qty, direction, confidence, status) |
+| `sms_transaction_sources` | Links each transaction to its source SMS (sender, direction, body, timestamp) for full traceability |
+| `sms_parser_rules` | Learned parser patterns saved when a user manually corrects an UNKNOWN SMS |
+| `sms_filter_config` | Per-workspace trusted senders, phone numbers, and keywords config |
+
+### New Files Created
+
+```
+db/schema.sms.ts                          — Drizzle schema for all SMS tables
+lib/sms/parser.ts                          — Rule-based SMS parser (Bangla + English)
+lib/sms/classifier.ts                      — Business SMS classifier / filter
+lib/sms/fingerprint.ts                     — Deterministic duplicate-prevention hash
+lib/sms/batch-processor.ts                 — Batch processing (500 SMS per batch)
+app/(dashboard)/sms-accounting/page.tsx    — Main dashboard
+app/(dashboard)/sms-accounting/transactions/page.tsx
+app/(dashboard)/sms-accounting/customers/page.tsx
+app/(dashboard)/sms-accounting/products/page.tsx
+app/(dashboard)/sms-accounting/review/page.tsx
+app/(dashboard)/sms-accounting/import/page.tsx
+app/(dashboard)/sms-accounting/reports/page.tsx
+app/(dashboard)/sms-accounting/settings/page.tsx
+app/api/sms/import/start/route.ts          — Start import session
+app/api/sms/import/batch/route.ts          — Process a batch of SMS
+app/api/sms/import/status/route.ts         — Get import progress
+app/api/sms/transactions/route.ts          — List/filter transactions
+app/api/sms/review/route.ts                — Approve/edit/ignore review items
+app/api/sms/parser-rules/route.ts          — Manage learned parser rules
+app/api/sms/filter-config/route.ts         — Manage trusted senders/keywords
+android/.../SmsReader.kt                   — Native Android SMS reader (Inbox + Sent)
+android/.../SmsAccountingViewModel.kt      — ViewModel for import UI
+```
+
+### Files Modified
+
+```
+db/index.ts                                 — Import * from ./schema.sms
+lib/i18n/dictionary.ts                      — Add nav_sms_accounting key (bn + en)
+app/(dashboard)/DashboardNav.tsx            — Add SMS Accounting nav item
+android/app/src/main/AndroidManifest.xml    — Add READ_SMS, RECEIVE_SMS permissions & RealtimeSmsReceiver
+android/app/src/main/java/com/omnichat/gateway/MainActivity.kt — SMS Accounting Sync UI Card & Permission Flow
+```
+
+### SMS Classification Types
+
+```
+SALE | PAYMENT | RETURN | CANCEL | DUE | DELIVERY | ORDER | EXPENSE | OTHER | PERSONAL | UNKNOWN
+```
+
+### SMS Direction
+
+```
+INBOX (received) | SENT (sent by user)
+```
+
+### Parser Confidence Levels
+
+- **HIGH** (≥ 0.80) → automatic transaction created
+- **MEDIUM** (0.50–0.79) → transaction created with `needs_review = true`
+- **LOW** (< 0.50) → goes to Review Queue; user must Approve / Edit / Ignore
+
+### Duplicate Protection
+
+A `sha256` fingerprint of `(sender + receiver + timestamp_unix_ms + body_normalized)`
+is stored in `sms_transaction_sources.sms_fingerprint` with a `UNIQUE` index.
+Any duplicate import attempt on the same SMS will fail silently (conflict
+ignored), preventing double-counting.
+
+### Privacy Rule
+
+- Raw SMS body is stored in `sms_transaction_sources` ONLY for business
+  transactions that passed the classifier. Personal SMS are never uploaded.
+- The `sms_raw_inbox` temporary table is cleared after batch confirmation.
+- The Android `SmsReader.kt` pre-filters on-device before sending any data
+  to the backend.
+
+### Import Checkpoint / Resume
+
+`sms_import_sessions.last_processed_timestamp` stores the Android
+`DATE` of the last successfully processed SMS in milliseconds. If the
+app is killed mid-import, the next run resumes from that checkpoint by
+querying the SMS ContentProvider with `date > last_processed_timestamp`.
+
+### Android SMS Access
+
+The Android `SmsReader.kt` uses `Telephony.Sms.Inbox` and
+`Telephony.Sms.Sent` ContentProviders (requires `READ_SMS` permission).
+The permission rationale dialog explains the purpose clearly before
+requesting. No raw SMS body is transmitted to the server for personal
+(non-business) messages.
+
+### Performance
+
+- Batch size: 500 SMS per API call to `/api/sms/import/batch`
+- All parsing happens on-device (Android) before sending
+- Only parsed transaction data goes to the server
+- Database inserts use Drizzle batch inserts, not per-row calls
+- Import progress stored in `sms_import_sessions` and polled by UI
+
+### Security
+
+- All SMS API routes require `requireWorkspaceRole` with minimum `agent` role
+- `sms_filter_config` is per-workspace and tenant-isolated
+- Android device communicates with the same `X-Device-Token` pattern already
+  used by `OmnichatService` for the voice calling feature
+
+### Remaining Work / Known Limits (honest)
+
+- AI fallback for truly ambiguous SMS is NOT yet built (primary parser is
+  rule-based only; the interface for plugging in an AI fallback is defined
+  but not wired to any model)
+- Real-time new SMS detection on Android requires a `BroadcastReceiver`
+  for `SMS_RECEIVED` — the receiver shell is present in `SmsReader.kt`
+  but requires the app to be a system-level SMS app or use
+  `RECEIVE_SMS` permission with Android 10+ foreground service constraints
+- Export to PDF/CSV is a stub; it calls through to the same PDF generation
+  pattern already used elsewhere in the project
+

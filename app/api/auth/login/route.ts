@@ -4,6 +4,7 @@ import { users } from "@/db/schema.auth";
 import { eq } from "drizzle-orm";
 import { verifyPassword } from "@/lib/auth/password";
 import { createSession } from "@/lib/auth/session";
+import { isSuperAdminEmail } from "@/lib/auth/super-admin";
 import { z } from "zod";
 
 const LoginSchema = z.object({ email: z.string().email(), password: z.string().min(1) });
@@ -43,7 +44,11 @@ export async function POST(request: NextRequest) {
     }
 
     await createSession({ userId: user.id, email: user.email });
-    return NextResponse.json({ ok: true });
+    const isSuper = isSuperAdminEmail(user.email);
+    return NextResponse.json({
+      ok: true,
+      redirectTo: isSuper ? "/admin" : "/dashboard",
+    });
   } catch (err: unknown) {
     console.error("Login route error:", err);
     return NextResponse.json({ error: "An error occurred during sign in. Please try again." }, { status: 500 });

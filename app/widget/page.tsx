@@ -989,28 +989,25 @@ export default function WidgetPage({
       });
       customerMediaStreamRef.current = stream;
 
+      // Fetch dynamic ICE/TURN servers (Metered / Custom TURN / Public STUN fallback)
+      let iceServers: RTCIceServer[] = [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+      ];
+      try {
+        const iceRes = await fetch("/api/voice/webrtc/ice-config", { cache: "no-store" });
+        if (iceRes.ok) {
+          const iceData = await iceRes.json();
+          if (Array.isArray(iceData.iceServers) && iceData.iceServers.length > 0) {
+            iceServers = iceData.iceServers;
+          }
+        }
+      } catch {
+        // Use STUN fallback
+      }
+
       const pc = new RTCPeerConnection({
-        iceServers: [
-          { urls: "stun:stun.l.google.com:19302" },
-          { urls: "stun:stun1.l.google.com:19302" },
-          { urls: "stun:stun2.l.google.com:19302" },
-          // Free public TURN servers — fallback for restrictive NAT/firewalls
-          {
-            urls: "turn:openrelay.metered.ca:80",
-            username: "openrelayproject",
-            credential: "openrelayproject",
-          },
-          {
-            urls: "turn:openrelay.metered.ca:443",
-            username: "openrelayproject",
-            credential: "openrelayproject",
-          },
-          {
-            urls: "turn:openrelay.metered.ca:443?transport=tcp",
-            username: "openrelayproject",
-            credential: "openrelayproject",
-          },
-        ],
+        iceServers,
         iceTransportPolicy: "all",
       });
       webrtcPcRef.current = pc;

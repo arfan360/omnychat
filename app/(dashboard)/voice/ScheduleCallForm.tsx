@@ -502,7 +502,8 @@ export default function ScheduleCallForm({ devices, agents }: Props) {
             </div>
 
             <div className="flex items-center gap-2 pt-1 text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
-              <span>✨ {parsedBulkRecipients.length} জন গ্রাহক পাওয়া গেছে</span>
+              <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
+              <span>{parsedBulkRecipients.length} জন গ্রাহক পাওয়া গেছে</span>
             </div>
           </div>
         )}

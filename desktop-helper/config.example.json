@@ -1,0 +1,12 @@
+{
+  "serverUrl": "http://localhost:3000",
+  "desktopToken": "PASTE_TOKEN_FROM_COMMAND_AGENT_VIDEO_TAB",
+  "watchFolders": [
+    "C:\\Users\\YourName\\Videos\\AutoUpload"
+  ],
+  "platforms": ["facebook", "youtube", "tiktok"],
+  "privacy": "private",
+  "whatsappRecipient": "",
+  "pollIntervalSeconds": 10,
+  "autoPublish": true
+}

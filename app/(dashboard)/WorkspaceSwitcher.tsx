@@ -13,16 +13,10 @@ interface Workspace {
 export function WorkspaceSwitcher() {
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
-  const [isModalOpen, setIsModalOpen] = useState(false);
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [loading, setLoading] = useState(true);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
-
-  // New workspace form state
-  const [newName, setNewName] = useState("");
-  const [newType, setNewType] = useState<"ecommerce" | "madrasah" | "education" | "general">("ecommerce");
-  const [creating, setCreating] = useState(false);
 
   const fetchWorkspaces = async () => {
     try {
@@ -68,44 +62,41 @@ export function WorkspaceSwitcher() {
     }
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newName.trim()) return;
-    setCreating(true);
-    try {
-      const res = await fetch("/api/workspaces", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newName.trim(), businessType: newType }),
-      });
-      if (res.ok) {
-        setIsModalOpen(false);
-        setNewName("");
-        router.refresh();
-        window.location.reload();
-      }
-    } catch {
-      // ignore
-    } finally {
-      setCreating(false);
-    }
-  };
-
   if (loading) {
     return (
-      <div className="h-9 w-full bg-neutral-100 dark:bg-neutral-800 animate-pulse rounded-lg" />
+      <div className="h-10 w-full bg-neutral-100 dark:bg-neutral-800/80 animate-pulse rounded-xl" />
     );
   }
 
+  // If user only belongs to 1 workspace (or none), show static badge with zero dropdown or leakage
+  if (workspaces.length <= 1) {
+    return (
+      <div className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-neutral-800/50 select-none">
+        <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-xs">
+          {activeWorkspace?.name?.charAt(0).toUpperCase() || "W"}
+        </div>
+        <div className="truncate flex-1">
+          <p className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 truncate">
+            {activeWorkspace?.name || "আমার দোকান"}
+          </p>
+          <p className="text-[10px] text-neutral-500 dark:text-neutral-400 capitalize">
+            {activeWorkspace?.role || "Owner"}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // For users who legitimately own/belong to multiple workspaces
   return (
     <div className="relative w-full">
       {/* Trigger Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/60 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition text-left cursor-pointer"
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/60 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition text-left cursor-pointer"
       >
         <div className="flex items-center gap-2 overflow-hidden">
-          <div className="w-6 h-6 rounded-md bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
+          <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-xs">
             {activeWorkspace?.name?.charAt(0).toUpperCase() || "W"}
           </div>
           <div className="truncate">
@@ -120,14 +111,14 @@ export function WorkspaceSwitcher() {
         <span className="text-neutral-400 text-xs shrink-0">▼</span>
       </button>
 
-      {/* Dropdown Menu */}
+      {/* Dropdown Menu - strictly limited to user's assigned workspaces */}
       {isOpen && (
         <>
           <div
             className="fixed inset-0 z-40"
             onClick={() => setIsOpen(false)}
           />
-          <div className="absolute left-0 right-0 top-full mt-1.5 z-50 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-lg p-2 space-y-1">
+          <div className="absolute left-0 right-0 top-full mt-1.5 z-50 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl p-2 space-y-1">
             <p className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400 dark:text-neutral-500">
               Your Workspaces
             </p>
@@ -153,86 +144,8 @@ export function WorkspaceSwitcher() {
                 );
               })}
             </div>
-
-            <div className="pt-1.5 border-t border-neutral-100 dark:border-neutral-800">
-              <button
-                onClick={() => {
-                  setIsOpen(false);
-                  setIsModalOpen(true);
-                }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition cursor-pointer"
-              >
-                <span>➕</span>
-                <span>Create New Shop/Madrasah</span>
-              </button>
-            </div>
           </div>
         </>
-      )}
-
-      {/* Create New Workspace Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-5 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
-            <div>
-              <h3 className="text-base font-semibold text-neutral-900 dark:text-neutral-100">
-                Create New Workspace
-              </h3>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                Add an isolated workspace for another shop, madrasah, or client.
-              </p>
-            </div>
-
-            <form onSubmit={handleCreate} className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Name (দোকান বা মাদ্রাসার নাম)
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Rahmania Madrasah or Fashion Hub"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Type (ক্যাটাগরি)
-                </label>
-                <select
-                  value={newType}
-                  onChange={(e) => setNewType(e.target.value as typeof newType)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="ecommerce">🛍️ E-Commerce / Retail Shop</option>
-                  <option value="madrasah">🕌 Madrasah / Islamic Institute</option>
-                  <option value="education">🎓 School / Academy</option>
-                  <option value="general">🏢 General Business</option>
-                </select>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-3 py-1.5 text-xs font-medium rounded-lg text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating || !newName.trim()}
-                  className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white cursor-pointer disabled:opacity-50"
-                >
-                  {creating ? "Creating..." : "Create Workspace"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
       )}
     </div>
   );

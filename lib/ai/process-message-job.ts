@@ -4,10 +4,20 @@ import { generateAiReply } from "@/lib/ai/agent";
 import { lookupOrder, lookupProduct } from "@/lib/connectors/ecommerce/client";
 import { lookupStudent, checkAttendance, checkFeeStatus } from "@/lib/connectors/rahmania/client";
 import { connectedApps } from "@/db/schema.connected-apps";
-import { and, eq } from "drizzle-orm";
+import { products } from "@/db/schema.ecommerce";
+import { and, eq, inArray } from "drizzle-orm";
 import type { MessageProcessingJob } from "@/lib/queue/events";
-import { sendFacebookMessage, sendWhatsAppMessage, sendInstagramMessage } from "@/lib/meta/client";
+import {
+  sendFacebookMessage,
+  sendFacebookProductCards,
+  sendFacebookQuickReplies,
+  sendWhatsAppMessage,
+  sendInstagramMessage,
+} from "@/lib/meta/client";
 import { sendTelegramMessage } from "@/lib/telegram/client";
+import { evaluateOrderRisk } from "@/lib/ecommerce/risk-rules";
+import { getWorkspaceProviderKeys } from "@/lib/ai/provider";
+import { recordAiReplyCharge, shouldBlockForLowBalance } from "@/lib/billing/metering";
 
 /**
  * This is the body of what a QStash callback hits at
@@ -16,7 +26,43 @@ import { sendTelegramMessage } from "@/lib/telegram/client";
  */
 export async function processMessageJob(job: MessageProcessingJob) {
   try {
-    const { reply, toolCalls } = await generateAiReply({
+    // 1. Pre-resolve conversation & contact to trigger seen & typing indicators immediately
+    const [conv] = await db
+      .select({ channelId: conversations.channelId, contactId: conversations.contactId })
+      .from(conversations)
+      .where(eq(conversations.id, job.conversationId))
+      .limit(1);
+
+    if (conv) {
+      const [contactRow] = await db
+        .select({ externalContactId: contacts.externalContactId })
+        .from(contacts)
+        .where(eq(contacts.id, conv.contactId))
+        .limit(1);
+
+      if (contactRow) {
+        // Send human-like seen checkmark & typing indicator (...)
+        // Video requirement: কাস্টমার সালাম দিলে এজেন্ট আগে সিন করে, তারপর টাইপিং দেখায়
+        const { sendSeenAndTyping } = await import("@/lib/meta/client");
+        await sendSeenAndTyping(conv.channelId, contactRow.externalContactId).catch(() => {});
+      }
+    }
+
+    const ownKeys = await getWorkspaceProviderKeys(job.workspaceId);
+    const hasOwnKey = ownKeys.length > 0;
+    if (await shouldBlockForLowBalance(job.workspaceId, hasOwnKey)) {
+      await db.insert(aiActivityLog).values({
+        workspaceId: job.workspaceId,
+        conversationId: job.conversationId,
+        actionLabel: `ব্যালেন্স শেষ থাকায় AI উত্তর বিরতি`,
+        toolName: "metering_low_balance",
+        status: "needs_approval",
+        detail: { reason: "Wallet balance <= 0 and blockWhenZero is enabled" },
+      }).catch(() => {});
+      return;
+    }
+
+    const { reply, toolCalls, transcript, suggestedAction, laneUsed, routingMeta } = await generateAiReply({
       workspaceId: job.workspaceId,
       conversationId: job.conversationId,
       agentId: job.agentId,
@@ -24,14 +70,127 @@ export async function processMessageJob(job: MessageProcessingJob) {
       attachments: job.attachments,
     });
 
-    for (const call of toolCalls) {
-      await dispatchToolCall(job.workspaceId, job.conversationId, call);
+    await recordAiReplyCharge({
+      workspaceId: job.workspaceId,
+      conversationId: job.conversationId,
+      channelType: "chat",
+      laneUsed,
+      routingMeta,
+      hasOwnKey,
+    });
+
+    if (laneUsed && laneUsed.startsWith("zero_token:")) {
+      await db.insert(aiActivityLog).values({
+        workspaceId: job.workspaceId,
+        conversationId: job.conversationId,
+        actionLabel: `০-টোকেন ফাস্ট-পাথ উত্তর (${laneUsed.replace("zero_token:", "")})`,
+        toolName: "zero_token_fast_path",
+        status: "success",
+        detail: {
+          lane: laneUsed,
+          tokensUsed: 0,
+          message: job.customerMessage.slice(0, 120),
+        },
+      }).catch(() => {});
+    } else if (routingMeta) {
+      await db.insert(aiActivityLog).values({
+        workspaceId: job.workspaceId,
+        conversationId: job.conversationId,
+        actionLabel: `AI রাউটিং: ${routingMeta.provider}/${routingMeta.model} (${routingMeta.tier})`,
+        toolName: "ai_model_routing",
+        status: "success",
+        detail: {
+          lane: laneUsed || "smart_cached_llm",
+          provider: routingMeta.provider,
+          model: routingMeta.model,
+          tier: routingMeta.tier,
+        },
+      }).catch(() => {});
     }
 
+    if (transcript) {
+      await db.insert(aiActivityLog).values({
+        workspaceId: job.workspaceId,
+        conversationId: job.conversationId,
+        actionLabel: `ভয়েস মেসেজ বোঝা হয়েছে`,
+        toolName: "voice_transcribe",
+        status: "success",
+        detail: { transcript: transcript.slice(0, 500) },
+      }).catch(() => {});
+    }
+
+    if (suggestedAction === "escalate_human") {
+      await db
+        .update(conversations)
+        .set({ mode: "human" })
+        .where(eq(conversations.id, job.conversationId));
+      await db.insert(aiActivityLog).values({
+        workspaceId: job.workspaceId,
+        conversationId: job.conversationId,
+        actionLabel: `সাপোর্ট টিকিট / মানুষের হস্তক্ষেপ প্রয়োজন`,
+        toolName: "escalate_human",
+        status: "needs_approval",
+        detail: { reason: "Customer complaint / refund / return detected", message: job.customerMessage.slice(0, 200) },
+      }).catch(() => {});
+    } else if (suggestedAction === "pause_spam") {
+      await db
+        .update(conversations)
+        .set({ mode: "paused" })
+        .where(eq(conversations.id, job.conversationId));
+      await db.insert(aiActivityLog).values({
+        workspaceId: job.workspaceId,
+        conversationId: job.conversationId,
+        actionLabel: `স্প্যাম/অপ্রাসঙ্গিক চ্যাটে AI পজ করা হয়েছে`,
+        toolName: "pause_spam",
+        status: "success",
+        detail: { message: job.customerMessage.slice(0, 120) },
+      }).catch(() => {});
+    }
+
+    const dispatchedCards: Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }> = [];
+    let quickReplySpec: { promptText: string; options: string[] } | null = null;
+    let orderConfirmationNote = "";
+
+    for (const call of toolCalls) {
+      const outcome = await dispatchToolCall(job.workspaceId, job.conversationId, call);
+      if (call.name === "create_order" && outcome && typeof outcome === "object" && "orderNumber" in outcome) {
+        const ord = outcome as {
+          orderNumber: string;
+          totalAmount: number;
+          trackingUrl: string;
+          riskMessage?: string;
+        };
+        const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/$/, "");
+        const fullTrackUrl = appUrl ? `${appUrl}${ord.trackingUrl}` : ord.trackingUrl;
+        orderConfirmationNote =
+          `\n\n✅ অর্ডার কনফার্ম হয়েছে!\n` +
+          `অর্ডার কোড: ${ord.orderNumber}\n` +
+          `মোট বিল: ৳${ord.totalAmount}\n` +
+          `ট্র্যাকিং লিংক: ${fullTrackUrl}` +
+          (ord.riskMessage ? `\n⚠️ ${ord.riskMessage}` : "");
+      } else if (call.name === "send_product_cards" && Array.isArray(outcome)) {
+        dispatchedCards.push(
+          ...(outcome as Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }>)
+        );
+      } else if (call.name === "send_size_buttons" && outcome && typeof outcome === "object" && "options" in outcome) {
+        quickReplySpec = outcome as { promptText: string; options: string[] };
+      }
+    }
+
+    const finalReply = `${reply}${orderConfirmationNote}`.trim();
+
     // Detect if the AI suggested a product image URL in the response
-    const imageUrlMatch = reply.match(/https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?/i);
-    const productImageUrl = imageUrlMatch ? imageUrlMatch[0] : undefined;
-    const aiAttachments = productImageUrl ? [{ type: "image", url: productImageUrl }] : [];
+    const imageUrlMatch = finalReply.match(/https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?/i);
+    const productImageUrl = imageUrlMatch ? imageUrlMatch[0] : dispatchedCards[0]?.imageUrl;
+    const aiAttachments =
+      dispatchedCards.length > 0
+        ? dispatchedCards
+            .filter((c) => Boolean(c.imageUrl))
+            .slice(0, 10)
+            .map((c) => ({ type: "image", url: c.imageUrl as string, title: c.title, subtitle: c.subtitle }))
+        : productImageUrl
+        ? [{ type: "image", url: productImageUrl }]
+        : [];
 
     const [savedMessage] = await db
       .insert(messages)
@@ -39,20 +198,14 @@ export async function processMessageJob(job: MessageProcessingJob) {
         workspaceId: job.workspaceId,
         conversationId: job.conversationId,
         senderType: "ai",
-        content: reply,
+        content: finalReply,
         attachments: aiAttachments,
         deliveryStatus: "queued",
       })
       .returning({ id: messages.id });
 
     // Deliver back out over the channel the conversation came in on.
-    // Facebook, WhatsApp, Instagram, and Telegram support rich media & text.
-    const [conv] = await db
-      .select({ channelId: conversations.channelId, contactId: conversations.contactId })
-      .from(conversations)
-      .where(eq(conversations.id, job.conversationId))
-      .limit(1);
-
+    // Facebook supports rich Carousel Product Cards + Quick Reply buttons natively.
     if (conv) {
       const [channelRow] = await db
         .select({ channelType: channels.channelType })
@@ -70,13 +223,37 @@ export async function processMessageJob(job: MessageProcessingJob) {
         let sendResult: { ok: true } | { ok: false; error: string } | null = null;
 
         if (channelRow.channelType === "facebook") {
-          sendResult = await sendFacebookMessage(conv.channelId, contactRow.externalContactId, reply, productImageUrl);
+          sendResult = await sendFacebookMessage(conv.channelId, contactRow.externalContactId, finalReply, dispatchedCards.length === 0 ? productImageUrl : undefined);
+          if (dispatchedCards.length > 0) {
+            await sendFacebookProductCards(conv.channelId, contactRow.externalContactId, dispatchedCards).catch(() => {});
+          }
+          if (quickReplySpec && quickReplySpec.options.length >= 2) {
+            await sendFacebookQuickReplies(
+              conv.channelId,
+              contactRow.externalContactId,
+              quickReplySpec.promptText,
+              quickReplySpec.options
+            ).catch(() => {});
+          }
         } else if (channelRow.channelType === "whatsapp") {
-          sendResult = await sendWhatsAppMessage(conv.channelId, contactRow.externalContactId, reply, productImageUrl);
+          const waText =
+            dispatchedCards.length > 0
+              ? `${finalReply}\n\n${dispatchedCards.map((c, idx) => `${idx + 1}. ${c.title} — ${c.subtitle}${c.productUrl ? `\n${c.productUrl}` : ""}`).join("\n\n")}`
+              : finalReply;
+          const waFinal = quickReplySpec ? `${waText}\n\nঅপশন: ${quickReplySpec.options.join(" | ")}` : waText;
+          sendResult = await sendWhatsAppMessage(conv.channelId, contactRow.externalContactId, waFinal, productImageUrl);
         } else if (channelRow.channelType === "instagram") {
-          sendResult = await sendInstagramMessage(conv.channelId, contactRow.externalContactId, reply, productImageUrl);
+          const igText =
+            dispatchedCards.length > 0
+              ? `${finalReply}\n\n${dispatchedCards.map((c, idx) => `${idx + 1}. ${c.title} — ${c.subtitle}`).join("\n")}`
+              : finalReply;
+          sendResult = await sendInstagramMessage(conv.channelId, contactRow.externalContactId, igText, productImageUrl);
         } else if (channelRow.channelType === "telegram") {
-          sendResult = await sendTelegramMessage(conv.channelId, contactRow.externalContactId, reply, productImageUrl);
+          const tgText =
+            dispatchedCards.length > 0
+              ? `${finalReply}\n\n${dispatchedCards.map((c, idx) => `${idx + 1}. ${c.title} — ${c.subtitle}`).join("\n")}`
+              : finalReply;
+          sendResult = await sendTelegramMessage(conv.channelId, contactRow.externalContactId, tgText, productImageUrl);
         }
 
         if (sendResult) {
@@ -115,6 +292,221 @@ async function dispatchToolCall(
   call: { name: string; arguments: Record<string, unknown> }
 ) {
   const ctx = { workspaceId, conversationId };
+
+  // ─── Interactive Product Cards (Messenger Carousel / Rich Fallback) ───
+  if (call.name === "send_product_cards") {
+    const args = call.arguments as {
+      productIds?: string[];
+      items?: Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }>;
+    };
+    const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/$/, "");
+    const cards: Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }> = [];
+
+    if (Array.isArray(args.productIds) && args.productIds.length > 0) {
+      const validIds = args.productIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id)).slice(0, 10);
+      if (validIds.length > 0) {
+        const dbProds = await db
+          .select({
+            id: products.id,
+            name: products.name,
+            price: products.price,
+            stockQuantity: products.stockQuantity,
+            slug: products.slug,
+            images: products.images,
+          })
+          .from(products)
+          .where(and(eq(products.workspaceId, workspaceId), inArray(products.id, validIds)));
+
+        for (const p of dbProds) {
+          cards.push({
+            title: p.name.slice(0, 80),
+            subtitle: `৳${p.price} • ${p.stockQuantity > 0 ? "স্টকে আছে" : "স্টক শেষ"}`,
+            imageUrl: Array.isArray(p.images) && p.images[0] ? p.images[0] : undefined,
+            productUrl: appUrl ? `${appUrl}/p/${p.slug}` : undefined,
+          });
+        }
+      }
+    }
+
+    if (cards.length === 0 && Array.isArray(args.items)) {
+      for (const item of args.items.slice(0, 10)) {
+        if (!item?.title) continue;
+        cards.push({
+          title: String(item.title).slice(0, 80),
+          subtitle: String(item.subtitle || "").slice(0, 80),
+          imageUrl: item.imageUrl && /^https?:\/\//i.test(item.imageUrl) ? item.imageUrl : undefined,
+          productUrl: item.productUrl && /^https?:\/\//i.test(item.productUrl) ? item.productUrl : undefined,
+        });
+      }
+    }
+
+    if (cards.length > 0) {
+      await db.insert(aiActivityLog).values({
+        workspaceId,
+        conversationId,
+        actionLabel: `${cards.length}টি প্রোডাক্ট কার্ড পাঠানো হয়েছে`,
+        toolName: "send_product_cards",
+        status: "success",
+        detail: { count: cards.length, titles: cards.map((c) => c.title) },
+      }).catch(() => {});
+    }
+    return cards;
+  }
+
+  // ─── Quick Reply Size / Color Buttons ───
+  if (call.name === "send_size_buttons") {
+    const args = call.arguments as { promptText?: string; options?: string[] };
+    const options = Array.isArray(args.options)
+      ? args.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 11)
+      : [];
+    if (options.length >= 2) {
+      await db.insert(aiActivityLog).values({
+        workspaceId,
+        conversationId,
+        actionLabel: `কুইক বাটন পাঠানো হয়েছে (${options.join(", ")})`,
+        toolName: "send_size_buttons",
+        status: "success",
+        detail: { options },
+      }).catch(() => {});
+      return {
+        promptText: String(args.promptText || "অনুগ্রহ করে একটি অপশন বেছে নিন:").slice(0, 200),
+        options,
+      };
+    }
+    return null;
+  }
+
+  // ─── Native OMS In-Chat Order Creation ───
+  if (call.name === "create_order") {
+    try {
+      const { createDirectOrder } = await import("@/lib/ecommerce/orders");
+      const args = call.arguments as Record<string, unknown>;
+      const [convInfo] = await db
+        .select({
+          contactId: conversations.contactId,
+          channelType: channels.channelType,
+        })
+        .from(conversations)
+        .innerJoin(channels, eq(conversations.channelId, channels.id))
+        .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)))
+        .limit(1);
+
+      // Resolve productId by name if AI omitted it so stock decrements accurately
+      const rawItems = Array.isArray(args.items)
+        ? (args.items as Array<{ productId?: string; productName: string; quantity: number; unitPrice: number; size?: string; color?: string }>)
+        : [];
+      const wsProds = await db
+        .select({ id: products.id, name: products.name, images: products.images })
+        .from(products)
+        .where(and(eq(products.workspaceId, workspaceId), eq(products.isActive, true)))
+        .limit(60);
+
+      const resolvedItems = rawItems.map((it) => {
+        const matched =
+          (it.productId && wsProds.find((p) => p.id === it.productId)) ||
+          wsProds.find((p) => p.name.toLowerCase().includes(String(it.productName || "").toLowerCase()));
+        return {
+          ...it,
+          productId: matched?.id ?? it.productId,
+          productImage: matched && Array.isArray(matched.images) ? matched.images[0] : undefined,
+        };
+      });
+
+      const phone = String(args.customerPhone || "");
+      const result = await createDirectOrder({
+        workspaceId,
+        conversationId,
+        contactId: convInfo?.contactId,
+        channelType: convInfo?.channelType || "facebook",
+        customerName: String(args.customerName || "Customer"),
+        customerPhone: phone,
+        deliveryAddress: String(args.deliveryAddress || ""),
+        deliveryCity: args.deliveryCity ? String(args.deliveryCity) : "Dhaka",
+        items: resolvedItems,
+        couponCode: args.couponCode ? String(args.couponCode) : undefined,
+        deliveryFee: args.deliveryFee ? Number(args.deliveryFee) : 70,
+      });
+
+      // Check Partial COD risk rule cleanly
+      let riskMessage = "";
+      if (phone.replace(/\D/g, "").length >= 8) {
+        const risk = await evaluateOrderRisk(workspaceId, phone).catch(() => null);
+        if (risk?.decision === "partial_cod") {
+          riskMessage = risk.customerMessageBn;
+        }
+      }
+
+      await db.insert(aiActivityLog).values({
+        workspaceId,
+        conversationId,
+        actionLabel: `অর্ডার কনফার্ম হয়েছে: ${result.orderNumber} (৳${result.totalAmount})`,
+        toolName: "create_order",
+        status: "success",
+        detail: { orderNumber: result.orderNumber, totalAmount: result.totalAmount, riskMessage: riskMessage || undefined },
+      });
+      return { ...result, riskMessage };
+    } catch (e) {
+      console.error("Order tool execution error:", e);
+    }
+  }
+
+  // ─── Native OMS Coupon Validation ───
+  if (call.name === "apply_coupon") {
+    try {
+      const { coupons } = await import("@/db/schema.ecommerce");
+      const code = String(call.arguments.couponCode || "").toUpperCase().trim();
+      const subtotal = Number(call.arguments.subtotal || 0);
+      const [coupon] = await db
+        .select()
+        .from(coupons)
+        .where(and(eq(coupons.workspaceId, workspaceId), eq(coupons.code, code), eq(coupons.isActive, true)))
+        .limit(1);
+      if (coupon) {
+        let discount = 0;
+        if (coupon.discountType === "percentage") {
+          discount = (subtotal * Number(coupon.discountValue)) / 100;
+          if (coupon.maxDiscountAmount) discount = Math.min(discount, Number(coupon.maxDiscountAmount));
+        } else if (coupon.discountType === "fixed") {
+          discount = Number(coupon.discountValue);
+        } else if (coupon.discountType === "free_delivery") {
+          discount = 70;
+        }
+        await db.insert(aiActivityLog).values({
+          workspaceId,
+          conversationId,
+          actionLabel: `কুপন যাচাই সফল: ${code} (ছাড় ৳${discount.toFixed(0)})`,
+          toolName: "apply_coupon",
+          status: "success",
+          detail: { code, subtotal, discount },
+        });
+        return { valid: true, code, discount };
+      }
+      return { valid: false, code };
+    } catch (e) {
+      console.error("Coupon tool execution error:", e);
+    }
+  }
+
+  // ─── Native OMS Order & Courier Tracking ───
+  if (call.name === "track_order") {
+    try {
+      const { lookupOrderStatus } = await import("@/lib/ecommerce/orders");
+      const query = String(call.arguments.orderNumberOrPhone || "");
+      const res = await lookupOrderStatus(workspaceId, query);
+
+      await db.insert(aiActivityLog).values({
+        workspaceId,
+        conversationId,
+        actionLabel: `অর্ডার বা কুরিয়ার পার্সেল ট্র্যাকিং চেক: ${query}`,
+        toolName: "track_order",
+        status: "success",
+        detail: { query, found: !!res },
+      });
+      return res;
+    } catch (e) {
+      console.error("Tracking tool execution error:", e);
+    }
+  }
 
   const [ecommerceApp] = await db
     .select({ id: connectedApps.id })

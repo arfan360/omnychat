@@ -196,12 +196,43 @@ export default function LiveCallNotifier() {
     }
   }, []);
 
+  // Real-time SSE push for incoming web calls with automatic polling fallback
   useEffect(() => {
-    const interval = setInterval(checkIncomingCalls, 3000);
-    const initialCheck = window.setTimeout(() => void checkIncomingCalls(), 0);
+    let fallbackInterval: ReturnType<typeof setInterval> | null = null;
+    let es: EventSource | null = null;
+
+    const startFallbackPolling = () => {
+      if (fallbackInterval) return;
+      void checkIncomingCalls();
+      fallbackInterval = setInterval(checkIncomingCalls, 4000);
+    };
+
+    if (typeof EventSource !== "undefined") {
+      try {
+        es = new EventSource("/api/voice/stream");
+        es.addEventListener("ringing", (evt) => {
+          try {
+            const payload = JSON.parse((evt as MessageEvent).data);
+            if (payload.workspaceId) workspaceIdRef.current = payload.workspaceId;
+            setRingingCalls(Array.isArray(payload.calls) ? payload.calls : []);
+          } catch {
+            // ignore malformed event
+          }
+        });
+        es.onerror = () => {
+          // Gracefully fall back to polling if SSE drops
+          startFallbackPolling();
+        };
+      } catch {
+        startFallbackPolling();
+      }
+    } else {
+      startFallbackPolling();
+    }
+
     return () => {
-      window.clearTimeout(initialCheck);
-      clearInterval(interval);
+      if (es) es.close();
+      if (fallbackInterval) clearInterval(fallbackInterval);
     };
   }, [checkIncomingCalls]);
 
@@ -302,28 +333,25 @@ export default function LiveCallNotifier() {
 
       lastSignalTimeRef.current = Date.now() - 5000;
 
+      // Fetch dynamic ICE/TURN servers (Metered / Custom TURN / Public STUN fallback)
+      let iceServers: RTCIceServer[] = [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+      ];
+      try {
+        const iceRes = await fetch("/api/voice/webrtc/ice-config", { cache: "no-store" });
+        if (iceRes.ok) {
+          const iceData = await iceRes.json();
+          if (Array.isArray(iceData.iceServers) && iceData.iceServers.length > 0) {
+            iceServers = iceData.iceServers;
+          }
+        }
+      } catch {
+        // Use STUN fallback
+      }
+
       const pc = new RTCPeerConnection({
-        iceServers: [
-          { urls: "stun:stun.l.google.com:19302" },
-          { urls: "stun:stun1.l.google.com:19302" },
-          { urls: "stun:stun2.l.google.com:19302" },
-          // Free public TURN servers (OpenRelay) — fallback for restrictive NAT/firewalls
-          {
-            urls: "turn:openrelay.metered.ca:80",
-            username: "openrelayproject",
-            credential: "openrelayproject",
-          },
-          {
-            urls: "turn:openrelay.metered.ca:443",
-            username: "openrelayproject",
-            credential: "openrelayproject",
-          },
-          {
-            urls: "turn:openrelay.metered.ca:443?transport=tcp",
-            username: "openrelayproject",
-            credential: "openrelayproject",
-          },
-        ],
+        iceServers,
         iceTransportPolicy: "all",
       });
       peerConnectionRef.current = pc;

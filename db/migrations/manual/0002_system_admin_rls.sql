@@ -8,6 +8,14 @@
 -- client-controlled value.
 -- =====================================================================
 
+create or replace function app_current_workspace_id()
+returns uuid
+language sql
+stable
+as $$
+  select nullif(current_setting('app.current_workspace_id', true), '')::uuid;
+$$;
+
 create or replace function app_is_system_admin()
 returns boolean
 language sql
@@ -29,19 +37,27 @@ declare
   ];
 begin
   foreach t in array tenant_scoped_tables loop
-    execute format('drop policy if exists tenant_isolation on %I', t);
-    execute format(
-      'create policy tenant_isolation on %I using (app_is_system_admin() or workspace_id = app_current_workspace_id()) with check (app_is_system_admin() or workspace_id = app_current_workspace_id())',
-      t
-    );
+    if to_regclass(format('public.%I', t)) is not null then
+      execute format('alter table %I enable row level security', t);
+      execute format('alter table %I force row level security', t);
+      execute format('drop policy if exists tenant_isolation on %I', t);
+      execute format(
+        'create policy tenant_isolation on %I using (app_is_system_admin() or workspace_id = app_current_workspace_id()) with check (app_is_system_admin() or workspace_id = app_current_workspace_id())',
+        t
+      );
+    end if;
   end loop;
 end $$;
 
+alter table workspaces enable row level security;
+alter table workspaces force row level security;
 drop policy if exists tenant_isolation on workspaces;
 create policy tenant_isolation on workspaces
   using (app_is_system_admin() or id = app_current_workspace_id())
   with check (app_is_system_admin() or id = app_current_workspace_id());
 
+alter table connected_app_permissions enable row level security;
+alter table connected_app_permissions force row level security;
 drop policy if exists tenant_isolation on connected_app_permissions;
 create policy tenant_isolation on connected_app_permissions
   using (
@@ -57,6 +73,8 @@ create policy tenant_isolation on connected_app_permissions
     )
   );
 
+alter table universal_connector_tools enable row level security;
+alter table universal_connector_tools force row level security;
 drop policy if exists tenant_isolation on universal_connector_tools;
 create policy tenant_isolation on universal_connector_tools
   using (

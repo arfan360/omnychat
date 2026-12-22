@@ -90,6 +90,261 @@ export async function sendFacebookMessage(
 }
 
 /**
+ * Sends a human-like 'seen' checkmark followed by typing indicator (...).
+ * As mentioned in the video: কাস্টমার নক দিলে এজেন্ট আগে সিন করে, তারপর টাইপিং দেখায়,
+ * এরপর মানুষের মতো উত্তর দেয়।
+ */
+export async function sendSeenAndTyping(
+  channelId: string,
+  recipientPsid: string
+): Promise<void> {
+  const [channel] = await db
+    .select({
+      encryptedCredentials: channels.encryptedCredentials,
+      credentialsIv: channels.credentialsIv,
+      credentialsTag: channels.credentialsTag,
+      status: channels.status,
+    })
+    .from(channels)
+    .where(eq(channels.id, channelId))
+    .limit(1);
+
+  if (!channel || channel.status !== "connected" || !channel.encryptedCredentials) return;
+
+  try {
+    const pageAccessToken = decryptSecret({
+      ciphertext: channel.encryptedCredentials,
+      iv: channel.credentialsIv!,
+      tag: channel.credentialsTag!,
+    });
+
+    const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageAccessToken)}`;
+
+    // 1. Mark Seen
+    await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        recipient: { id: recipientPsid },
+        sender_action: "mark_seen",
+      }),
+    }).catch(() => {});
+
+    // 2. Typing On
+    await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        recipient: { id: recipientPsid },
+        sender_action: "typing_on",
+      }),
+    }).catch(() => {});
+  } catch {
+    // Ignore typing errors safely
+  }
+}
+
+/**
+ * Sends rich interactive Messenger Generic Template product cards / carousel.
+ * Video requirement: "একগাদা ছবি না পাঠিয়ে প্রোডাক্ট কার্ড পাঠায় (যাতে থাকে ছবি, নাম,
+ * দাম এবং 'এটি নিতে চাই' বাটন)।"
+ */
+export async function sendFacebookProductCards(
+  channelId: string,
+  recipientPsid: string,
+  items: Array<{
+    title: string;
+    subtitle: string;
+    imageUrl?: string;
+    productUrl?: string;
+    buyUrl?: string;
+  }>
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const [channel] = await db
+    .select({
+      encryptedCredentials: channels.encryptedCredentials,
+      credentialsIv: channels.credentialsIv,
+      credentialsTag: channels.credentialsTag,
+      status: channels.status,
+    })
+    .from(channels)
+    .where(eq(channels.id, channelId))
+    .limit(1);
+
+  if (!channel || channel.status !== "connected" || !channel.encryptedCredentials) {
+    return { ok: false, error: "Channel not connected" };
+  }
+
+  const pageAccessToken = decryptSecret({
+    ciphertext: channel.encryptedCredentials,
+    iv: channel.credentialsIv!,
+    tag: channel.credentialsTag!,
+  });
+
+  const elements = items.slice(0, 10).map((item) => ({
+    title: item.title,
+    subtitle: item.subtitle,
+    image_url: item.imageUrl || undefined,
+    buttons: [
+      {
+        type: "postback",
+        title: "🛒 এটি নিতে চাই",
+        payload: `BUY_PRODUCT_${item.title}`,
+      },
+      ...(item.productUrl
+        ? [
+            {
+              type: "web_url",
+              url: item.productUrl,
+              title: "🔍 বিস্তারিত",
+            },
+          ]
+        : []),
+    ],
+  }));
+
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          recipient: { id: recipientPsid },
+          message: {
+            attachment: {
+              type: "template",
+              payload: {
+                template_type: "generic",
+                elements,
+              },
+            },
+          },
+        }),
+      }
+    );
+    if (!res.ok) {
+      const err = await res.text();
+      return { ok: false, error: err };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+}
+
+/**
+ * Sends Quick Reply clickable buttons (e.g. Size: S, M, L, XL or Color).
+ * Video requirement: "সাইজ বা কালার বেছে নেওয়ার ক্ষেত্রে কাস্টমারকে টাইপ করতে হয় না,
+ * অপশনগুলো নিজে থেকেই ক্লিকেবল বাটন হয়ে যায়।"
+ */
+export async function sendFacebookQuickReplies(
+  channelId: string,
+  recipientPsid: string,
+  text: string,
+  options: string[]
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const [channel] = await db
+    .select({
+      encryptedCredentials: channels.encryptedCredentials,
+      credentialsIv: channels.credentialsIv,
+      credentialsTag: channels.credentialsTag,
+      status: channels.status,
+    })
+    .from(channels)
+    .where(eq(channels.id, channelId))
+    .limit(1);
+
+  if (!channel || channel.status !== "connected" || !channel.encryptedCredentials) {
+    return { ok: false, error: "Channel not connected" };
+  }
+
+  const pageAccessToken = decryptSecret({
+    ciphertext: channel.encryptedCredentials,
+    iv: channel.credentialsIv!,
+    tag: channel.credentialsTag!,
+  });
+
+  const quickReplies = options.slice(0, 11).map((opt) => ({
+    content_type: "text",
+    title: opt,
+    payload: `SELECT_${opt.toUpperCase().replace(/\s+/g, "_")}`,
+  }));
+
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          recipient: { id: recipientPsid },
+          message: {
+            text,
+            quick_replies: quickReplies,
+          },
+        }),
+      }
+    );
+    if (!res.ok) return { ok: false, error: await res.text() };
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+}
+
+/**
+ * Public comment reply on a Facebook Page post.
+ * Video requirement: "এক ছবির পোস্টে কমেন্ট এলে সেই নির্দিষ্ট প্রোডাক্টের কথা উল্লেখ করে কমেন্টের উত্তর দেয়।"
+ */
+export async function replyToFacebookComment(
+  pageAccessToken: string,
+  commentId: string,
+  message: string
+): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(commentId)}/comments?access_token=${encodeURIComponent(pageAccessToken)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message }),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sends a direct message to a user who commented on a Facebook Page post (Private Reply).
+ * Video requirement: "...এবং ইনবক্সে মেসেজ পাঠায়।"
+ */
+export async function sendPrivateReplyToComment(
+  pageAccessToken: string,
+  commentId: string,
+  text: string
+): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(pageAccessToken)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          recipient: { comment_id: commentId },
+          message: { text },
+        }),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Instagram Messaging API send — same Meta Graph API family, uses the
  * connected Instagram professional account's access token. Instagram
  * Direct messages route through the same /me/messages-shaped endpoint

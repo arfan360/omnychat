@@ -17,7 +17,10 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const { url: metaDialogUrl, error } = getMetaAuthDialogUrl(context.activeWorkspace.id, session.userId);
+  const wantVideo = request.nextUrl.searchParams.get("video") === "1";
+  const { url: metaDialogUrl, error } = getMetaAuthDialogUrl(context.activeWorkspace.id, session.userId, {
+    includeVideoScopes: wantVideo,
+  });
 
   if (error || !metaDialogUrl) {
     const errorMsg = encodeURIComponent(

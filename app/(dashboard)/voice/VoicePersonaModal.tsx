@@ -367,8 +367,8 @@ export function VoicePersonaModal() {
                         disabled={cloning}
                         className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-xs font-bold shadow-md transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
                       >
-                        <span>🧬</span>
-                        <span>{cloning ? "ক্লোন করা হচ্ছে..." : "✨ এই কণ্ঠটি ক্লোন করুন (Clone My Voice)"}</span>
+                        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" /></svg>
+                        <span>{cloning ? "ক্লোন করা হচ্ছে..." : "এই কণ্ঠটি ক্লোন করুন (Clone My Voice)"}</span>
                       </button>
                     )}
                   </div>
@@ -404,8 +404,8 @@ export function VoicePersonaModal() {
                         disabled={cloning}
                         className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white text-xs font-bold shadow-md transition cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 mt-2"
                       >
-                        <span>🧬</span>
-                        <span>{cloning ? "ক্লোন করা হচ্ছে..." : "✨ আপলোডকৃত কণ্ঠটি ক্লোন করুন (Clone Voice)"}</span>
+                        <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" /></svg>
+                        <span>{cloning ? "ক্লোন করা হচ্ছে..." : "আপলোডকৃত কণ্ঠটি ক্লোন করুন (Clone Voice)"}</span>
                       </button>
                     )}
                   </div>

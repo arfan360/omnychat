@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { workspaces, workspaceMembers } from "@/db/schema.core";
 import { aiAgents } from "@/db/schema.ai";
 import { getActiveWorkspaceContext, getUserWorkspaces } from "@/lib/auth/tenant";
+import { isSuperAdminEmail } from "@/lib/auth/super-admin";
 import { cookies } from "next/headers";
 import { z } from "zod";
 
@@ -45,10 +46,11 @@ export async function POST(req: NextRequest) {
   const rawClean = name.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
   const cleanPrefix = rawClean || "workspace";
   const slug = `${cleanPrefix}-${Math.random().toString(36).slice(2, 7)}`;
+  const initialStatus = isSuperAdminEmail(session.email) ? "active" : "pending";
 
   const [newWorkspace] = await db
     .insert(workspaces)
-    .values({ name, slug, businessType })
+    .values({ name, slug, businessType, status: initialStatus })
     .returning();
 
   if (!newWorkspace) {

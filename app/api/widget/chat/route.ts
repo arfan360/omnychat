@@ -4,6 +4,8 @@ import { workspaces } from "@/db/schema.core";
 import { aiAgents } from "@/db/schema.ai";
 import { contacts, conversations, messages, channels } from "@/db/schema.channels";
 import { generateAiReply } from "@/lib/ai/agent";
+import { getWorkspaceProviderKeys } from "@/lib/ai/provider";
+import { recordAiReplyCharge, shouldBlockForLowBalance } from "@/lib/billing/metering";
 import { eq, and } from "drizzle-orm";
 import { z } from "zod";
 
@@ -133,15 +135,33 @@ export async function POST(req: NextRequest) {
 
   // Generate AI reply using the Central Brain
   let aiReplyText = "";
+  let laneUsed: string | undefined;
+  let routingMeta: { provider: string; model: string; tier: "fast" | "balanced" | "power" } | undefined;
   try {
-    const aiResult = await generateAiReply({
-      workspaceId,
-      conversationId,
-      agentId: agent.id,
-      customerMessage: customerText,
-      attachments,
-    });
-    aiReplyText = aiResult.reply;
+    const ownKeys = await getWorkspaceProviderKeys(workspaceId);
+    const hasOwnKey = ownKeys.length > 0;
+    if (await shouldBlockForLowBalance(workspaceId, hasOwnKey)) {
+      aiReplyText = "ধন্যবাদ আপনার বার্তার জন্য। আমাদের টিম খুব দ্রুতই আপনার সাথে সরাসরি যোগাযোগ করবে।";
+    } else {
+      const aiResult = await generateAiReply({
+        workspaceId,
+        conversationId,
+        agentId: agent.id,
+        customerMessage: customerText,
+        attachments,
+      });
+      aiReplyText = aiResult.reply;
+      laneUsed = aiResult.laneUsed;
+      routingMeta = aiResult.routingMeta;
+      await recordAiReplyCharge({
+        workspaceId,
+        conversationId,
+        channelType: "widget",
+        laneUsed,
+        routingMeta,
+        hasOwnKey,
+      });
+    }
   } catch (err) {
     console.error("Widget chat AI generation error:", err);
     aiReplyText = `ধন্যবাদ আপনার বার্তার জন্য। আমরা শীঘ্রই আপনার সাথে যোগাযোগ করব।`;
@@ -174,5 +194,7 @@ export async function POST(req: NextRequest) {
     reply: aiReplyText,
     imageUrl: productImageUrl,
     attachments: aiAttachments,
+    ...(laneUsed ? { laneUsed } : {}),
+    ...(routingMeta ? { routingMeta } : {}),
   });
 }

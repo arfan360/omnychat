@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import { aiCalls } from "@/db/schema.voice";
-import { and, eq, notInArray } from "drizzle-orm";
+import { aiCalls, webrtcSignals } from "@/db/schema.voice";
+import { and, asc, eq, gte, lt, notInArray, count } from "drizzle-orm";
 import { z } from "zod";
 import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 
 const ENDED_STATUSES = ["completed", "failed", "missed"] as const;
+const MAX_SIGNALS_PER_CALL = 128;
+const SIGNAL_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 const SignalPostSchema = z.object({
   callId: z.string().uuid(),
@@ -15,16 +17,6 @@ const SignalPostSchema = z.object({
   data: z.unknown().optional(),
 });
 
-/** Per-call ceiling so an unauthenticated peer cannot grow the in-memory store without bound. */
-const MAX_SIGNALS_PER_CALL = 64;
-
-/**
- * The agent side of the channel is a dashboard operator, so it must carry a
- * session that can see this call's workspace. Without this, `role` was a free
- * body/query parameter: anyone could post as `agent` (injecting an SDP offer
- * straight into the customer's peer connection) or poll as `customer` to read
- * the agent's SDP/ICE candidates. The widget side stays anonymous by design.
- */
 async function assertAgentPeer(callId: string): Promise<boolean> {
   const session = await getSession();
   if (!session) return false;
@@ -38,78 +30,68 @@ async function assertAgentPeer(callId: string): Promise<boolean> {
   return !!call && call.workspaceId === context.activeWorkspace.id;
 }
 
-interface SignalItem {
-  id: string;
-  sender: "agent" | "customer";
-  type: "offer" | "answer" | "candidate" | "leave";
-  data: unknown;
-  timestamp: number;
-}
-
-// In-memory global store to survive HMR in dev and share across requests in Node
-const globalSignals = globalThis as unknown as {
-  _webrtcSignals?: Map<string, SignalItem[]>;
-};
-if (!globalSignals._webrtcSignals) {
-  globalSignals._webrtcSignals = new Map();
-}
-const signalStore = globalSignals._webrtcSignals;
-
-// Periodically clean up calls older than 10 minutes
-function cleanupOldCalls() {
-  const now = Date.now();
-  for (const [callId, signals] of signalStore.entries()) {
-    const recent = signals.filter((s) => now - s.timestamp < 600000);
-    if (recent.length === 0) {
-      signalStore.delete(callId);
-    } else {
-      signalStore.set(callId, recent);
-    }
+async function cleanupExpiredSignals() {
+  try {
+    const cutoff = Date.now() - SIGNAL_TTL_MS;
+    await db.delete(webrtcSignals).where(lt(webrtcSignals.timestampMs, cutoff));
+  } catch {
+    // Non-fatal cleanup error
   }
 }
 
 /**
  * GET /api/voice/webrtc/signal?callId=...&role=agent|customer&since=timestamp
- * Polls for new signals sent by the OTHER peer.
+ * Persistent Postgres-backed signaling — survives restarts and multi-instance deploys.
  */
 export async function GET(req: NextRequest) {
-  cleanupOldCalls();
-
   const { searchParams } = new URL(req.url);
   const callId = searchParams.get("callId");
   const role = searchParams.get("role") as "agent" | "customer" | null;
   const since = Number(searchParams.get("since") || "0");
 
-  if (!callId || (role !== "agent" && role !== "customer")) {
-    return NextResponse.json({ error: "Missing callId or role" }, { status: 400 });
+  if (!callId || !z.string().uuid().safeParse(callId).success || (role !== "agent" && role !== "customer")) {
+    return NextResponse.json({ error: "Missing or invalid callId or role" }, { status: 400 });
   }
 
   if (role === "agent" && !(await assertAgentPeer(callId))) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const allSignals = signalStore.get(callId) || [];
-  // Return signals sent by the counterpart
   const targetSender = role === "agent" ? "customer" : "agent";
-  const newSignals = allSignals.filter(
-    (s) => s.sender === targetSender && s.timestamp >= since
-  );
+  const rows = await db
+    .select({
+      id: webrtcSignals.id,
+      sender: webrtcSignals.sender,
+      type: webrtcSignals.type,
+      data: webrtcSignals.data,
+      timestamp: webrtcSignals.timestampMs,
+    })
+    .from(webrtcSignals)
+    .where(
+      and(
+        eq(webrtcSignals.callId, callId),
+        eq(webrtcSignals.sender, targetSender),
+        gte(webrtcSignals.timestampMs, Number.isFinite(since) ? since : 0)
+      )
+    )
+    .orderBy(asc(webrtcSignals.timestampMs))
+    .limit(64);
 
   return NextResponse.json({
-    signals: newSignals,
+    signals: rows,
     serverTime: Date.now(),
   });
 }
 
 /**
  * POST /api/voice/webrtc/signal
- * Sends offer, answer, ice-candidate, or leave signal.
- *
- * Binds the signal to a real, still-live `ai_calls` row so neither peer can
- * spoof a channel for an arbitrary callId.
+ * Sends offer, answer, ice-candidate, or leave signal stored in Postgres.
  */
 export async function POST(req: NextRequest) {
-  cleanupOldCalls();
+  // Periodic best-effort expiry cleanup (~10% of writes)
+  if (Math.random() < 0.1) {
+    void cleanupExpiredSignals();
+  }
 
   const body = await req.json().catch(() => ({}));
   const parsed = SignalPostSchema.safeParse(body);
@@ -122,49 +104,49 @@ export async function POST(req: NextRequest) {
   const [call] = await db
     .select({ id: aiCalls.id })
     .from(aiCalls)
-    .where(
-      and(
-        eq(aiCalls.id, callId),
-        notInArray(aiCalls.status, [...ENDED_STATUSES])
-      )
-    )
+    .where(and(eq(aiCalls.id, callId), notInArray(aiCalls.status, [...ENDED_STATUSES])))
     .limit(1);
 
   if (!call) {
     return NextResponse.json({ error: "Call not found or already ended" }, { status: 410 });
   }
 
-  // Only a real dashboard operator may act as the agent peer; the customer
-  // peer remains anonymous so the embedded widget can still signal.
   if (role === "agent" && !(await assertAgentPeer(callId))) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const signalItem: SignalItem = {
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    sender: role,
-    type,
-    data: data ?? null,
-    timestamp: Date.now(),
-  };
-
-  const current = signalStore.get(callId) || [];
-  current.push(signalItem);
-  if (current.length > MAX_SIGNALS_PER_CALL) {
-    current.splice(0, current.length - MAX_SIGNALS_PER_CALL);
+  // Enforce per-call ceiling so anonymous peers cannot flood the table
+  const [cntRow] = await db
+    .select({ value: count() })
+    .from(webrtcSignals)
+    .where(eq(webrtcSignals.callId, callId));
+  if (Number(cntRow?.value ?? 0) >= MAX_SIGNALS_PER_CALL && type !== "leave") {
+    return NextResponse.json({ error: "Signal limit reached for this call" }, { status: 429 });
   }
-  signalStore.set(callId, current);
 
-  // If leaving, keep for short while then purge
+  const ts = Date.now();
+  const [inserted] = await db
+    .insert(webrtcSignals)
+    .values({
+      callId,
+      sender: role,
+      type,
+      data: data ?? null,
+      timestampMs: ts,
+    })
+    .returning({ id: webrtcSignals.id });
+
+  // If leaving, clean up older signals for this call
   if (type === "leave") {
-    setTimeout(() => {
-      signalStore.delete(callId);
-    }, 15000);
+    await db
+      .delete(webrtcSignals)
+      .where(and(eq(webrtcSignals.callId, callId), lt(webrtcSignals.timestampMs, ts)))
+      .catch(() => {});
   }
 
   return NextResponse.json({
     success: true,
-    signalId: signalItem.id,
-    serverTime: signalItem.timestamp,
+    signalId: inserted?.id,
+    serverTime: ts,
   });
 }

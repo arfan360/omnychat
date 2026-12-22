@@ -8,6 +8,10 @@ import { count, eq, desc, and } from "drizzle-orm";
 import { hashPassword } from "@/lib/auth/password";
 import { z } from "zod";
 import { withSystemContext } from "@/lib/db/rls-context";
+import {
+  grantDefaultWorkspacePermissions,
+  logSuperAdminAudit,
+} from "@/lib/auth/platform-permissions";
 
 const CreateStoreSchema = z.object({
   businessName: z.string().min(1).max(120),
@@ -18,7 +22,8 @@ const CreateStoreSchema = z.object({
 
 const UpdateStatusSchema = z.object({
   workspaceId: z.string().uuid(),
-  action: z.enum(["approve", "suspend", "activate"]),
+  action: z.enum(["approve", "suspend", "activate", "update_plan"]),
+  plan: z.enum(["free", "pro", "enterprise"]).optional(),
 });
 
 /**
@@ -83,8 +88,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const host = req.headers.get("host");
+  let admin: { userId: string; email: string };
   try {
-    await requireSuperAdmin(host);
+    admin = await requireSuperAdmin(host);
   } catch (err: unknown) {
     const error = err instanceof Error ? err.message : "Super Admin authorization required";
     return NextResponse.json({ error }, { status: 403 });
@@ -145,13 +151,25 @@ export async function POST(req: NextRequest) {
     },
     };
   });
+
+  await grantDefaultWorkspacePermissions(result.store.id, admin.email);
+  await logSuperAdminAudit({
+    actorEmail: admin.email,
+    action: "workspace.created",
+    targetWorkspaceId: result.store.id,
+    targetWorkspaceName: result.store.name,
+    summary: `নতুন দোকান "${result.store.name}" (${result.store.email}) প্ল্যান: ${plan} তৈরি ও সক্রিয় করা হয়েছে`,
+    meta: { plan, ownerEmail: result.store.email },
+  });
+
   return NextResponse.json(result);
 }
 
 export async function PATCH(req: NextRequest) {
   const host = req.headers.get("host");
+  let admin: { userId: string; email: string };
   try {
-    await requireSuperAdmin(host);
+    admin = await requireSuperAdmin(host);
   } catch (err: unknown) {
     const error = err instanceof Error ? err.message : "Super Admin authorization required";
     return NextResponse.json({ error }, { status: 403 });
@@ -163,7 +181,39 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Invalid parameters" }, { status: 400 });
   }
 
-  const { workspaceId, action } = parsed.data;
+  const { workspaceId, action, plan } = parsed.data;
+
+  const existing = await withSystemContext(async (tx) => {
+    const [ws] = await tx
+      .select({ id: workspaces.id, name: workspaces.name, status: workspaces.status, plan: workspaces.plan })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .limit(1);
+    return ws ?? null;
+  });
+
+  if (!existing) {
+    return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+  }
+
+  if (action === "update_plan") {
+    if (!plan) {
+      return NextResponse.json({ error: "Plan is required" }, { status: 400 });
+    }
+    await withSystemContext((tx) =>
+      tx.update(workspaces).set({ plan, updatedAt: new Date() }).where(eq(workspaces.id, workspaceId))
+    );
+    await logSuperAdminAudit({
+      actorEmail: admin.email,
+      action: "workspace.plan_changed",
+      targetWorkspaceId: workspaceId,
+      targetWorkspaceName: existing.name,
+      summary: `"${existing.name}" দোকানের প্ল্যান ${existing.plan} → ${plan} পরিবর্তন করা হয়েছে`,
+      meta: { oldPlan: existing.plan, newPlan: plan },
+    });
+    return NextResponse.json({ success: true, plan });
+  }
+
   const newStatus = action === "suspend" ? "suspended" : "active";
 
   await withSystemContext((tx) => tx
@@ -171,13 +221,37 @@ export async function PATCH(req: NextRequest) {
     .set({ status: newStatus, updatedAt: new Date() })
     .where(eq(workspaces.id, workspaceId)));
 
+  if (action === "approve") {
+    await grantDefaultWorkspacePermissions(workspaceId, admin.email);
+  }
+
+  const actionLabel =
+    action === "approve" ? "অনুমোদন" : action === "suspend" ? "স্থগিত" : "পুনরায় সক্রিয়";
+
+  const actionCode =
+    action === "approve"
+      ? "workspace.approved"
+      : action === "suspend"
+      ? "workspace.suspended"
+      : "workspace.activated";
+
+  await logSuperAdminAudit({
+    actorEmail: admin.email,
+    action: actionCode,
+    targetWorkspaceId: workspaceId,
+    targetWorkspaceName: existing.name,
+    summary: `"${existing.name}" দোকানটি ${actionLabel} করা হয়েছে`,
+    meta: { oldStatus: existing.status, newStatus },
+  });
+
   return NextResponse.json({ success: true, status: newStatus });
 }
 
 export async function DELETE(req: NextRequest) {
   const host = req.headers.get("host");
+  let admin: { userId: string; email: string };
   try {
-    await requireSuperAdmin(host);
+    admin = await requireSuperAdmin(host);
   } catch (err: unknown) {
     const error = err instanceof Error ? err.message : "Super Admin authorization required";
     return NextResponse.json({ error }, { status: 403 });
@@ -186,11 +260,29 @@ export async function DELETE(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const workspaceId = searchParams.get("workspaceId");
 
-  if (!workspaceId) {
-    return NextResponse.json({ error: "Missing workspaceId" }, { status: 400 });
+  if (!workspaceId || !z.string().uuid().safeParse(workspaceId).success) {
+    return NextResponse.json({ error: "Invalid or missing workspaceId" }, { status: 400 });
   }
 
-  await withSystemContext((tx) => tx.delete(workspaces).where(eq(workspaces.id, workspaceId)));
+  const deleted = await withSystemContext(async (tx) => {
+    const [ws] = await tx
+      .delete(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .returning({ id: workspaces.id, name: workspaces.name });
+    return ws ?? null;
+  });
+
+  if (!deleted) {
+    return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+  }
+
+  await logSuperAdminAudit({
+    actorEmail: admin.email,
+    action: "workspace.deleted",
+    targetWorkspaceId: deleted.id,
+    targetWorkspaceName: deleted.name,
+    summary: `"${deleted.name}" দোকানটি স্থায়ীভাবে মুছে ফেলা হয়েছে`,
+  });
 
   return NextResponse.json({ success: true });
 }

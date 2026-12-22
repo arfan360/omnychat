@@ -5,6 +5,7 @@ import {
   timestamp,
   boolean,
   integer,
+  bigint,
   jsonb,
   pgEnum,
   uniqueIndex,
@@ -207,4 +208,23 @@ export const aiVoiceContacts = pgTable("ai_voice_contacts", {
   workspaceIdx: index("ai_voice_contacts_workspace_idx").on(table.workspaceId),
   nameIdx: index("ai_voice_contacts_name_idx").on(table.workspaceId, table.name),
 }));
+
+/**
+ * Persistent WebRTC SDP / ICE signaling table.
+ * Replaces volatile in-memory Map so WebRTC signaling survives HMR, restarts,
+ * and multi-instance / serverless deployments. Signals expire after 10 minutes.
+ */
+export const webrtcSignals = pgTable("webrtc_signals", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  callId: uuid("call_id").notNull().references(() => aiCalls.id, { onDelete: "cascade" }),
+  sender: text("sender").notNull(), // "agent" | "customer"
+  type: text("type").notNull(), // "offer" | "answer" | "candidate" | "leave"
+  data: jsonb("data"),
+  timestampMs: bigint("timestamp_ms", { mode: "number" }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  callTsIdx: index("webrtc_signals_call_ts_idx").on(table.callId, table.timestampMs),
+  createdIdx: index("webrtc_signals_created_idx").on(table.createdAt),
+}));
+
 

@@ -3,24 +3,88 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f8fafc;
+  --foreground: #0f172a;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-inter), var(--font-bengali), "Nirmala UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .dark {
-  --background: #0a0a0a;
-  --foreground: #ededed;
+  --background: #09090b;
+  --foreground: #f4f4f5;
+}
+
+html {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-inter), var(--font-bengali), "Nirmala UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  line-height: 1.55;
+}
+
+/* Crisp focus visibility for keyboard accessibility */
+:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+/* Subtle modern scrollbars */
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.3);
+  border-radius: 9999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.5);
+}
+
+/* Super Admin Light ("নরমাল") mode support — cleanly maps neutral dark surfaces without affecting Dark mode or colored buttons */
+html:not(.dark) .admin-theme-scope :is(.bg-neutral-950, [class*="bg-neutral-950/"]) {
+  background-color: #ffffff;
+}
+html:not(.dark) .admin-theme-scope :is(.bg-neutral-900, [class*="bg-neutral-900/"]) {
+  background-color: #f8fafc;
+}
+html:not(.dark) .admin-theme-scope :is(.bg-neutral-800, [class*="bg-neutral-800/"]) {
+  background-color: #f1f5f9;
+}
+html:not(.dark) .admin-theme-scope :is(.border-neutral-800, [class*="border-neutral-800/"], .border-neutral-700, [class*="border-neutral-700/"]) {
+  border-color: #e2e8f0;
+}
+html:not(.dark) .admin-theme-scope :is(.text-neutral-100, .text-neutral-200) {
+  color: #0f172a;
+}
+html:not(.dark) .admin-theme-scope .text-neutral-300 {
+  color: #334155;
+}
+html:not(.dark) .admin-theme-scope :is(.text-neutral-400, .text-neutral-500) {
+  color: #64748b;
+}
+html:not(.dark) .admin-theme-scope :is(h1, h2, h3, h4, p, span, td, th, label, strong).text-white:not([class*="bg-blue-"]):not([class*="bg-purple-"]):not([class*="bg-emerald-"]):not([class*="bg-red-"]):not([class*="bg-amber-"]):not([class*="bg-indigo-"]):not([class*="bg-rose-"]) {
+  color: #0f172a;
+}
+html:not(.dark) .admin-theme-scope :is(button, a)[class*="hover:text-white"]:hover:not([class*="bg-blue-"]):not([class*="bg-purple-"]):not([class*="bg-emerald-"]):not([class*="bg-red-"]) {
+  color: #0f172a;
+}
+html:not(.dark) .admin-theme-scope :is([class*="hover:bg-neutral-800"], [class*="hover:bg-neutral-700"]):hover {
+  background-color: #e2e8f0;
+}
+html:not(.dark) .admin-theme-scope :is(input, select, textarea).text-white {
+  color: #0f172a;
 }

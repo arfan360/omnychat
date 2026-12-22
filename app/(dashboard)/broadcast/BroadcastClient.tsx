@@ -184,9 +184,9 @@ export function BroadcastClient() {
         {/* AI Message Assistant */}
         <div className="p-4 rounded-xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/50 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
-              <span>✨</span>
-              <span>AI Message Assistant (স্বয়ংক্রিয়ভাবে নোটিশ বা বার্তা লেখান)</span>
+            <span className="text-xs font-semibold text-blue-900 dark:text-blue-200 flex items-center gap-2">
+              <svg className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" /></svg>
+              <span>AI মেসেজ অ্যাসিস্ট্যান্ট (স্বয়ংক্রিয়ভাবে নোটিশ বা বার্তা লিখুন)</span>
             </span>
           </div>
           <div className="flex flex-col sm:flex-row gap-2">

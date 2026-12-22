@@ -31,14 +31,13 @@ export function isSuperAdminDomain(host?: string | null): boolean {
     return true;
   }
 
-  // Development convenience
+  // Local and development convenience
   if (
-    process.env.NODE_ENV !== "production" &&
-    (cleanHost === "localhost" ||
-      cleanHost === "127.0.0.1" ||
-      cleanHost.startsWith("192.168.") ||
-      cleanHost.startsWith("10.") ||
-      cleanHost.endsWith(".local"))
+    cleanHost === "localhost" ||
+    cleanHost === "127.0.0.1" ||
+    cleanHost.startsWith("192.168.") ||
+    cleanHost.startsWith("10.") ||
+    cleanHost.endsWith(".local")
   ) {
     return true;
   }

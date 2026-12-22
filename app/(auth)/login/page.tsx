@@ -24,13 +24,23 @@ function LoginForm() {
     });
     setLoading(false);
 
+    const data = await res.json().catch(() => ({}));
+    setLoading(false);
+
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
       setError(data.error ?? "Sign in failed");
       return;
     }
-    const redirectUrl = searchParams.get("redirect") || "/dashboard";
-    router.push(redirectUrl);
+    const requestedRedirect = searchParams.get("redirect");
+    const defaultRedirect = typeof data.redirectTo === "string" ? data.redirectTo : "/dashboard";
+    // Prevent non-super-admins from bouncing through /admin
+    const safeTarget =
+      requestedRedirect && requestedRedirect.startsWith("/") && !requestedRedirect.startsWith("//")
+        ? requestedRedirect.startsWith("/admin") && defaultRedirect !== "/admin"
+          ? "/dashboard"
+          : requestedRedirect
+        : defaultRedirect;
+    router.push(safeTarget);
     router.refresh();
   }
 

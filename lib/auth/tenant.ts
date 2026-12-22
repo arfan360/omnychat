@@ -1,9 +1,7 @@
 import { workspaceMembers, workspaces } from "@/db/schema.core";
-import { users } from "@/db/schema.auth";
 import { and, eq } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { withSystemContext, withTenantContext } from "@/lib/db/rls-context";
-import { isSuperAdminEmail } from "@/lib/auth/super-admin";
 
 export class TenantAccessError extends Error {
   constructor(message = "Not authorized for this workspace") {
@@ -41,34 +39,8 @@ async function withDbRetry<T>(fn: () => Promise<T>, retries = 2, delayMs = 350):
 export async function getUserWorkspaces(userId: string): Promise<WorkspaceSummary[]> {
   try {
     // Membership resolution must happen before a tenant context exists.
-    // It is still scoped to the authenticated user, never to client input.
+    // It is strictly scoped to the authenticated user's actual memberships, never leaking other stores.
     return await withDbRetry(() => withSystemContext(async (tx) => {
-      const [user] = await tx
-        .select({ email: users.email })
-        .from(users)
-        .where(eq(users.id, userId))
-        .limit(1);
-
-      if (isSuperAdminEmail(user?.email)) {
-        const allWorkspaces = await tx
-          .select({
-            id: workspaces.id,
-            name: workspaces.name,
-            slug: workspaces.slug,
-            status: workspaces.status,
-            role: workspaceMembers.role,
-          })
-          .from(workspaces)
-          .leftJoin(workspaceMembers, and(
-            eq(workspaceMembers.workspaceId, workspaces.id),
-            eq(workspaceMembers.role, "owner")
-          ));
-        return allWorkspaces.map((workspace) => ({
-          ...workspace,
-          role: workspace.role ?? "owner",
-        }));
-      }
-
       return await tx
         .select({
           id: workspaces.id,
@@ -80,7 +52,7 @@ export async function getUserWorkspaces(userId: string): Promise<WorkspaceSummar
         .from(workspaceMembers)
         .innerJoin(workspaces, eq(workspaceMembers.workspaceId, workspaces.id))
         .where(eq(workspaceMembers.userId, userId));
-      }));
+    }));
   } catch (err) {
     console.error("Database query failed in getUserWorkspaces:", err);
     return [];
@@ -175,6 +147,9 @@ export async function resolveWorkspaceByExternalChannelId(
       workspaceId: channels.workspaceId,
       aiReplyEnabled: channels.aiReplyEnabled,
       status: channels.status,
+      encryptedCredentials: channels.encryptedCredentials,
+      credentialsIv: channels.credentialsIv,
+      credentialsTag: channels.credentialsTag,
     })
     .from(channels)
     .where(and(eq(channels.channelType, channelType), eq(channels.externalAccountId, externalAccountId)))

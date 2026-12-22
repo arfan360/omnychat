@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { conversations, messages, channels, contacts } from "@/db/schema.channels";
 import { eq, and, asc } from "drizzle-orm";
 import { z } from "zod";
+import { sendOutboundConversationMessage } from "@/lib/messaging/outbound";
 
 const SendMessageSchema = z.object({
   conversationId: z.string().uuid(),
@@ -55,11 +56,12 @@ export async function GET(request: NextRequest) {
       id: messages.id,
       senderType: messages.senderType,
       content: messages.content,
+      attachments: messages.attachments,
       deliveryStatus: messages.deliveryStatus,
       createdAt: messages.createdAt,
     })
     .from(messages)
-    .where(eq(messages.conversationId, conversationId))
+    .where(and(eq(messages.conversationId, conversationId), eq(messages.workspaceId, workspaceId)))
     .orderBy(asc(messages.createdAt))
     .limit(100);
 
@@ -109,17 +111,27 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
   }
 
-  // Insert human message
+  // Insert human message as queued first, then actually dispatch outbound over the real channel API
+  const textToSend = content.trim();
   const [newMsg] = await db
     .insert(messages)
     .values({
       workspaceId,
       conversationId,
       senderType: "human",
-      content: content.trim(),
-      deliveryStatus: "delivered",
+      senderUserId: session.userId,
+      content: textToSend,
+      deliveryStatus: "queued",
     })
     .returning();
+
+  const dispatch = await sendOutboundConversationMessage(workspaceId, conversationId, textToSend);
+  const finalStatus = dispatch.ok ? "delivered" : "failed";
+
+  await db
+    .update(messages)
+    .set({ deliveryStatus: finalStatus })
+    .where(and(eq(messages.id, newMsg.id), eq(messages.workspaceId, workspaceId)));
 
   // Update conversation lastMessageAt and switch mode to human if agent manually replied
   await db
@@ -128,9 +140,14 @@ export async function POST(request: NextRequest) {
       lastMessageAt: new Date(),
       mode: "human",
     })
-    .where(eq(conversations.id, conversationId));
+    .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)));
 
-  return NextResponse.json({ ok: true, message: newMsg });
+  return NextResponse.json({
+    ok: true,
+    delivered: dispatch.ok,
+    sendError: dispatch.ok ? undefined : dispatch.error,
+    message: { ...newMsg, deliveryStatus: finalStatus },
+  });
 }
 
 /**

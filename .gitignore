@@ -51,3 +51,11 @@ local.properties
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# AI Command Agent local file studio uploads & generated projects
+/.agent-studio/
+/desktop-helper/config.json
+/desktop-helper/.processed.json
+
+# local reference videos (large binaries)
+/new video/

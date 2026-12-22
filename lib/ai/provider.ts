@@ -28,11 +28,22 @@ export interface AiToolSpec {
   parameters: z.ZodTypeAny;
 }
 
+export type TaskComplexity = "fast" | "balanced" | "power";
+
 export interface CompletionRequest {
   systemPrompt: string;
   history: ModelMessage[];
   tools?: AiToolSpec[];
   maxTokens?: number;
+  /**
+   * Optional auto-routing hint:
+   *  - "fast": lightweight, cheapest model tier (simple text Q&A / quick follow-ups)
+   *  - "balanced": mid-tier reliable model (default for normal business chat)
+   *  - "power": strongest capable model (multi-image vision, order closing, software coding)
+   */
+  taskComplexity?: TaskComplexity;
+  /** When true, prefers providers that support native image vision. */
+  requireVision?: boolean;
   /**
    * Hard wall-clock budget for the WHOLE completion (primary model + every
    * fallback attempt). Live voice turns must never hang for minutes, so they
@@ -44,6 +55,11 @@ export interface CompletionRequest {
 export interface CompletionResult {
   text: string;
   toolCalls: Array<{ name: string; arguments: Record<string, unknown> }>;
+  routingMeta?: {
+    provider: AiProviderName;
+    model: string;
+    tier: TaskComplexity;
+  };
 }
 
 // ─── Provider Meta-info (used by UI & auto-detection) ─────────────────────────
@@ -186,6 +202,17 @@ export const PROVIDER_REGISTRY: ProviderInfo[] = [
     keyPlaceholder: "sk-or-v1-…",
     docsUrl: "https://openrouter.ai/settings/keys",
   },
+  {
+    id: "cohere",
+    name: "Cohere",
+    logo: "🧩",
+    color: "text-rose-600",
+    defaultModel: "command-r-plus",
+    models: ["command-r-plus", "command-r"],
+    keyPrefixes: ["co_"],
+    keyPlaceholder: "co_… (Cohere)",
+    docsUrl: "https://dashboard.cohere.com/api-keys",
+  },
 ];
 
 /**
@@ -202,6 +229,9 @@ export function detectProviderFromKey(apiKey: string): ProviderInfo | null {
   if (trimmed.startsWith("sk-proj-") || trimmed.startsWith("sk-svcacct-")) return PROVIDER_REGISTRY.find((p) => p.id === "openai")!;
   if (trimmed.startsWith("AIza") || trimmed.startsWith("AQ.")) return PROVIDER_REGISTRY.find((p) => p.id === "google")!;
   if (trimmed.startsWith("gsk_")) return PROVIDER_REGISTRY.find((p) => p.id === "groq")!;
+  if (trimmed.startsWith("co_") || (trimmed.length === 40 && /^[A-Za-z0-9]+$/.test(trimmed))) {
+    return PROVIDER_REGISTRY.find((p) => p.id === "cohere") ?? null;
+  }
 
   // Length-based / pattern heuristics for ambiguous "sk-" keys
   if (trimmed.startsWith("sk-")) {
@@ -216,30 +246,38 @@ export function detectProviderFromKey(apiKey: string): ProviderInfo | null {
   return null;
 }
 
-// ─── Runtime key loading & caching ─────────────────────────────────────────────
+// ─── Runtime key loading & caching (Multi-Key Failover Support) ───────────────
 
-interface CachedKey {
-  record: { provider: AiProviderName; apiKey: string; model?: string };
+export interface WorkspaceKeyRecord {
+  id: string;
+  provider: AiProviderName;
+  apiKey: string;
+  model?: string;
+}
+
+interface CachedKeyList {
+  records: WorkspaceKeyRecord[];
   expiresAt: number;
 }
-const workspaceKeyCache = new Map<string, CachedKey>();
+const workspaceKeyCache = new Map<string, CachedKeyList>();
 
 export function clearWorkspaceKeyCache(workspaceId?: string) {
   if (workspaceId) workspaceKeyCache.delete(workspaceId);
   else workspaceKeyCache.clear();
 }
 
-export async function getWorkspaceProviderKey(
+export async function getWorkspaceProviderKeys(
   workspaceId: string
-): Promise<{ provider: AiProviderName; apiKey: string; model?: string } | null> {
+): Promise<WorkspaceKeyRecord[]> {
   const cached = workspaceKeyCache.get(workspaceId);
   if (cached && Date.now() < cached.expiresAt) {
-    return cached.record;
+    return cached.records;
   }
 
   try {
-    const [row] = await db
+    const rows = await db
       .select({
+        id: aiProviderKeys.id,
         provider: aiProviderKeys.provider,
         encryptedKey: aiProviderKeys.encryptedKey,
         keyIv: aiProviderKeys.keyIv,
@@ -247,22 +285,144 @@ export async function getWorkspaceProviderKey(
         label: aiProviderKeys.label,
       })
       .from(aiProviderKeys)
-      .where(and(eq(aiProviderKeys.workspaceId, workspaceId), eq(aiProviderKeys.isActive, true)))
-      .limit(1);
+      .where(and(eq(aiProviderKeys.workspaceId, workspaceId), eq(aiProviderKeys.isActive, true)));
 
-    if (!row) return null;
+    const records: WorkspaceKeyRecord[] = [];
+    for (const row of rows) {
+      try {
+        const apiKey = decryptSecret({ ciphertext: row.encryptedKey, iv: row.keyIv, tag: row.keyTag });
+        const [, model] = row.label.includes(":") ? row.label.split(":") : [null, undefined];
+        records.push({ id: row.id, provider: row.provider as AiProviderName, apiKey, model });
+      } catch (decErr) {
+        console.warn(`[AI Provider] Skipping undecryptable key ${row.id}:`, decErr);
+      }
+    }
 
-    const apiKey = decryptSecret({ ciphertext: row.encryptedKey, iv: row.keyIv, tag: row.keyTag });
-    // label stores "provider:model" or just provider name
-    const [, model] = row.label.includes(":") ? row.label.split(":") : [null, undefined];
-    const record = { provider: row.provider as AiProviderName, apiKey, model };
-    workspaceKeyCache.set(workspaceId, { record, expiresAt: Date.now() + 60_000 });
-    return record;
+    workspaceKeyCache.set(workspaceId, { records, expiresAt: Date.now() + 60_000 });
+    return records;
   } catch (err) {
-    if (cached) return cached.record;
+    if (cached) return cached.records;
     console.error(`[AI Provider] Key load failed for workspace ${workspaceId}:`, err);
-    return null;
+    return [];
   }
+}
+
+export async function getWorkspaceProviderKey(
+  workspaceId: string
+): Promise<{ provider: AiProviderName; apiKey: string; model?: string } | null> {
+  const all = await getWorkspaceProviderKeys(workspaceId);
+  return all[0] ?? null;
+}
+
+// ─── Auto Tiered Dynamic Model Routing ───────────────────────────────────────
+
+export const VISION_PROVIDERS = new Set<AiProviderName>(["google", "openai", "anthropic", "openrouter"]);
+
+const PROVIDER_POWER_RANK: Record<AiProviderName, number> = {
+  anthropic: 95, // Claude — strongest reasoning & coding
+  openai: 90,    // GPT-4o — top multimodal & tool calling
+  openrouter: 85,
+  google: 80,    // Gemini — top vision + huge speed/value
+  mistral: 70,
+  deepseek: 68,
+  together: 60,
+  groq: 55,      // Ultra-fast & very cheap
+  cohere: 50,
+};
+
+const PROVIDER_COST_RANK: Record<AiProviderName, number> = {
+  groq: 95,      // Cheapest / ultra-fast
+  google: 90,    // Gemini Flash-Lite very cheap
+  deepseek: 85,
+  together: 78,
+  cohere: 70,
+  mistral: 65,
+  openrouter: 60,
+  openai: 45,
+  anthropic: 30, // Most expensive — reserve for power tasks when cheaper keys exist
+};
+
+export const PROVIDER_TIER_MODELS: Partial<Record<AiProviderName, Record<TaskComplexity, string[]>>> = {
+  google: {
+    fast: ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash"],
+    balanced: ["gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-3.5-flash-lite"],
+    power: ["gemini-2.5-flash", "gemini-flash-latest", "gemini-flash-lite-latest"],
+  },
+  openai: {
+    fast: ["gpt-4o-mini", "gpt-3.5-turbo", "gpt-4o"],
+    balanced: ["gpt-4o-mini", "gpt-4o"],
+    power: ["gpt-4o", "gpt-4o-mini"],
+  },
+  anthropic: {
+    fast: ["claude-3-5-haiku-20241022", "claude-haiku-4-5", "claude-sonnet-4-6"],
+    balanced: ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-3-5-haiku-20241022"],
+    power: ["claude-sonnet-4-6", "claude-3-7-sonnet-20250219", "claude-opus-4-5"],
+  },
+  groq: {
+    fast: ["llama-3.1-8b-instant", "gemma2-9b-it", "llama-3.3-70b-versatile"],
+    balanced: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+    power: ["llama-3.3-70b-versatile", "mixtral-8x7b-32768"],
+  },
+  mistral: {
+    fast: ["mistral-small-latest", "open-mistral-7b", "mistral-large-latest"],
+    balanced: ["mistral-medium-latest", "mistral-small-latest", "mistral-large-latest"],
+    power: ["mistral-large-latest", "mistral-medium-latest"],
+  },
+  deepseek: {
+    fast: ["deepseek-chat"],
+    balanced: ["deepseek-chat"],
+    power: ["deepseek-reasoner", "deepseek-chat"],
+  },
+};
+
+export function rankWorkspaceKeysForTask(
+  keys: WorkspaceKeyRecord[],
+  tier: TaskComplexity,
+  requireVision: boolean
+): WorkspaceKeyRecord[] {
+  if (keys.length <= 1) return keys;
+  const copy = [...keys];
+  copy.sort((a, b) => {
+    // Vision tasks always put vision-capable providers ahead of text-only ones
+    if (requireVision) {
+      const av = VISION_PROVIDERS.has(a.provider) ? 1 : 0;
+      const bv = VISION_PROVIDERS.has(b.provider) ? 1 : 0;
+      if (av !== bv) return bv - av;
+    }
+    const score = (rec: WorkspaceKeyRecord) =>
+      tier === "power"
+        ? PROVIDER_POWER_RANK[rec.provider] ?? 50
+        : tier === "fast"
+        ? PROVIDER_COST_RANK[rec.provider] ?? 50
+        : Math.round(((PROVIDER_POWER_RANK[rec.provider] ?? 50) + (PROVIDER_COST_RANK[rec.provider] ?? 50)) / 2);
+    return score(b) - score(a);
+  });
+  return copy;
+}
+
+/** Describes how the workspace's added API keys are automatically ranked by tier. */
+export async function describeWorkspaceRouting(workspaceId: string) {
+  const keys = await getWorkspaceProviderKeys(workspaceId);
+  const pickLabel = (tier: TaskComplexity, vision = false) => {
+    const ranked = rankWorkspaceKeysForTask(keys, tier, vision);
+    const chosen = ranked[0];
+    if (!chosen) return null;
+    const tierList = PROVIDER_TIER_MODELS[chosen.provider]?.[tier];
+    const model =
+      tier === "balanced" && chosen.model
+        ? chosen.model
+        : tierList?.[0] ?? chosen.model ?? PROVIDER_REGISTRY.find((p) => p.id === chosen.provider)?.defaultModel ?? "auto";
+    return { provider: chosen.provider, model };
+  };
+  return {
+    keyCount: keys.length,
+    mode: keys.length === 0 ? "none" : keys.length === 1 ? "single_key_smart_tier" : "multi_key_auto_ranked",
+    tiers: {
+      fast: pickLabel("fast"),
+      balanced: pickLabel("balanced"),
+      power: pickLabel("power", true),
+    },
+  };
 }
 
 // ─── Model resolution ─────────────────────────────────────────────────────────
@@ -271,28 +431,42 @@ export async function completeForWorkspace(
   workspaceId: string,
   req: CompletionRequest
 ): Promise<CompletionResult> {
-  let keyRecord = await getWorkspaceProviderKey(workspaceId);
-  if (!keyRecord) {
+  const isVoiceTurn = typeof req.timeoutMs === "number" && req.timeoutMs > 0;
+  const effectiveTier: TaskComplexity =
+    req.taskComplexity ?? (isVoiceTurn ? "fast" : req.requireVision ? "power" : "balanced");
+  const requireVision = Boolean(req.requireVision);
+
+  let allKeys = await getWorkspaceProviderKeys(workspaceId);
+  if (allKeys.length === 0) {
+    const envKeys: WorkspaceKeyRecord[] = [];
     const systemGeminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     const systemOpenAiKey = process.env.OPENAI_API_KEY;
     const systemGroqKey = process.env.GROQ_API_KEY;
+    const systemAnthropicKey = process.env.ANTHROPIC_API_KEY;
 
-    if (systemGeminiKey) {
-      keyRecord = { provider: "google", apiKey: systemGeminiKey, model: "gemini-2.5-flash" };
-    } else if (systemOpenAiKey) {
-      keyRecord = { provider: "openai", apiKey: systemOpenAiKey, model: "gpt-4o-mini" };
-    } else if (systemGroqKey) {
-      keyRecord = { provider: "groq", apiKey: systemGroqKey, model: "llama-3.3-70b-versatile" };
-    } else {
+    if (systemAnthropicKey) envKeys.push({ id: "env-anthropic", provider: "anthropic", apiKey: systemAnthropicKey });
+    if (systemGeminiKey) envKeys.push({ id: "env-google", provider: "google", apiKey: systemGeminiKey });
+    if (systemOpenAiKey) envKeys.push({ id: "env-openai", provider: "openai", apiKey: systemOpenAiKey });
+    if (systemGroqKey) envKeys.push({ id: "env-groq", provider: "groq", apiKey: systemGroqKey });
+
+    if (envKeys.length === 0) {
       throw new Error(
         `Workspace ${workspaceId} has no active AI provider key configured. ` +
           `Add one under Settings → AI Provider before enabling AI replies.`
       );
     }
+    allKeys = envKeys;
   }
 
+  const rankedKeys = rankWorkspaceKeysForTask(allKeys, effectiveTier, requireVision);
+  const keyRecord = rankedKeys[0];
+
   const providerInfo = PROVIDER_REGISTRY.find((p) => p.id === keyRecord.provider);
-  const modelId = keyRecord.model ?? providerInfo?.defaultModel ?? "gpt-4o";
+  const tierModels = PROVIDER_TIER_MODELS[keyRecord.provider]?.[effectiveTier];
+  const modelId =
+    effectiveTier === "balanced" && keyRecord.model
+      ? keyRecord.model
+      : tierModels?.[0] ?? keyRecord.model ?? providerInfo?.defaultModel ?? "gpt-4o";
 
   const tools = req.tools
     ? Object.fromEntries(
@@ -314,60 +488,22 @@ export async function completeForWorkspace(
     failedModelCache.set(`${p}:${m}`, Date.now() + cooldownMs);
   };
 
-  const isVoiceTurn = typeof req.timeoutMs === "number" && req.timeoutMs > 0;
   const modelsToTry: string[] = [];
-  
-  if (keyRecord.provider === "google") {
-    const fastVoiceModels = [
-      "gemini-flash-lite-latest",
-      "gemini-3.5-flash-lite",
-    ];
-    const googleFallbacks = [
-      "gemini-flash-lite-latest",
-      "gemini-3.5-flash-lite",
-      "gemini-2.5-flash",
-    ];
-    if (isVoiceTurn) {
-      // Real-time voice calls require sub-2s responses and high RPM to avoid dead air
-      for (const m of fastVoiceModels) {
-        if (!isModelCoolingDown("google", m)) modelsToTry.push(m);
-      }
-      if (modelId && !modelsToTry.includes(modelId) && !isModelCoolingDown("google", modelId)) {
-        modelsToTry.push(modelId);
-      }
-    } else {
-      if (modelId && !isModelCoolingDown("google", modelId)) {
-        modelsToTry.push(modelId);
-      }
-      for (const fb of googleFallbacks) {
-        if (!modelsToTry.includes(fb) && !isModelCoolingDown("google", fb)) {
-          modelsToTry.push(fb);
-        }
-      }
+  const preferredPool =
+    effectiveTier === "balanced" && keyRecord.model
+      ? [keyRecord.model, ...(tierModels ?? [])]
+      : tierModels && tierModels.length > 0
+      ? tierModels
+      : [modelId];
+  for (const m of preferredPool) {
+    if (m && !modelsToTry.includes(m) && !isModelCoolingDown(keyRecord.provider, m)) {
+      modelsToTry.push(m);
     }
-    // If all were cooling down, push the primary fast fallback anyway
-    if (modelsToTry.length === 0) {
-      modelsToTry.push("gemini-flash-lite-latest", "gemini-3.5-flash-lite");
-    }
-  } else if (keyRecord.provider === "openai") {
-    const openaiFallbacks = ["gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo"];
-    if (modelId && !isModelCoolingDown("openai", modelId)) modelsToTry.push(modelId);
-    for (const fb of openaiFallbacks) {
-      if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
-    }
-  } else if (keyRecord.provider === "groq") {
-    const groqFallbacks = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"];
-    if (modelId && !isModelCoolingDown("groq", modelId)) modelsToTry.push(modelId);
-    for (const fb of groqFallbacks) {
-      if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
-    }
-  } else if (keyRecord.provider === "anthropic") {
-    const anthropicFallbacks = ["claude-3-7-sonnet-20250219", "claude-3-5-haiku-20241022", "claude-sonnet-4-6"];
-    if (modelId && !isModelCoolingDown("anthropic", modelId)) modelsToTry.push(modelId);
-    for (const fb of anthropicFallbacks) {
-      if (!modelsToTry.includes(fb)) modelsToTry.push(fb);
-    }
-  } else if (modelId) {
+  }
+  if (keyRecord.model && !modelsToTry.includes(keyRecord.model) && !isModelCoolingDown(keyRecord.provider, keyRecord.model)) {
+    modelsToTry.push(keyRecord.model);
+  }
+  if (modelsToTry.length === 0) {
     modelsToTry.push(modelId);
   }
 
@@ -375,10 +511,71 @@ export async function completeForWorkspace(
   // 1. Must alternate user <-> assistant
   // 2. Must start with a user message
   // 3. Must end with a user message (if history is empty or ends on assistant, append invite)
+  // 4. Preserve REAL multimodal image parts on user messages for vision-capable providers!
   const rawHistory = req.history || [];
-  const sanitizedMessages: Array<{ role: "user" | "assistant"; content: string }> = [];
+  const canSeeImages = ["google", "openai", "anthropic", "openrouter"].includes(keyRecord.provider);
+  const sanitizedMessages: Array<
+    | { role: "assistant"; content: string }
+    | {
+        role: "user";
+        content:
+          | string
+          | Array<
+              | { type: "text"; text: string }
+              | { type: "image"; image: string | URL }
+            >;
+      }
+  > = [];
 
   for (const msg of rawHistory) {
+    const role = msg.role === "assistant" ? "assistant" : "user";
+    if (role === "assistant") {
+      const text =
+        typeof msg.content === "string"
+          ? msg.content.trim()
+          : Array.isArray(msg.content)
+          ? msg.content
+              .map((p) => (typeof p === "string" ? p : p && typeof p === "object" && "text" in p && typeof (p as { text?: unknown }).text === "string" ? (p as { text: string }).text : ""))
+              .join(" ")
+              .trim()
+          : "";
+      if (!text) continue;
+      const last = sanitizedMessages[sanitizedMessages.length - 1];
+      if (last && last.role === "assistant") {
+        last.content += `\n${text}`;
+      } else {
+        sanitizedMessages.push({ role: "assistant", content: text });
+      }
+      continue;
+    }
+
+    // User message — keep image parts intact when provider supports vision
+    if (Array.isArray(msg.content) && canSeeImages) {
+      const parts: Array<{ type: "text"; text: string } | { type: "image"; image: string | URL }> = [];
+      for (const p of msg.content) {
+        if (p && typeof p === "object") {
+          const obj = p as { type?: string; text?: unknown; image?: unknown };
+          if (obj.type === "text" && typeof obj.text === "string" && obj.text.trim()) {
+            parts.push({ type: "text", text: obj.text.trim() });
+          } else if (obj.type === "image" && (typeof obj.image === "string" || obj.image instanceof URL)) {
+            parts.push({ type: "image", image: obj.image });
+          }
+        }
+      }
+      if (parts.length === 0) continue;
+      const last = sanitizedMessages[sanitizedMessages.length - 1];
+      if (last && last.role === "user") {
+        const prevParts =
+          typeof last.content === "string"
+            ? [{ type: "text" as const, text: last.content }]
+            : [...last.content];
+        last.content = [...prevParts, ...parts];
+      } else {
+        sanitizedMessages.push({ role: "user", content: parts });
+      }
+      continue;
+    }
+
     let text = "";
     if (typeof msg.content === "string") {
       text = msg.content.trim();
@@ -389,11 +586,15 @@ export async function completeForWorkspace(
         .trim();
     }
     if (!text) continue;
-    const role = msg.role === "assistant" ? "assistant" : "user";
-    if (sanitizedMessages.length > 0 && sanitizedMessages[sanitizedMessages.length - 1].role === role) {
-      sanitizedMessages[sanitizedMessages.length - 1].content += `\n${text}`;
+    const last = sanitizedMessages[sanitizedMessages.length - 1];
+    if (last && last.role === "user") {
+      if (typeof last.content === "string") {
+        last.content += `\n${text}`;
+      } else {
+        last.content.push({ type: "text", text });
+      }
     } else {
-      sanitizedMessages.push({ role, content: text });
+      sanitizedMessages.push({ role: "user", content: text });
     }
   }
 
@@ -429,7 +630,7 @@ export async function completeForWorkspace(
       const result = await generateText({
         model,
         system: req.systemPrompt,
-        messages: sanitizedMessages,
+        messages: sanitizedMessages as ModelMessage[],
         tools,
         maxOutputTokens: req.maxTokens ?? 1500,
         maxRetries: 0,
@@ -463,6 +664,11 @@ export async function completeForWorkspace(
           name: c.toolName,
           arguments: (c as { input?: Record<string, unknown> }).input ?? {},
         })),
+        routingMeta: {
+          provider: keyRecord.provider,
+          model: currentModelId,
+          tier: effectiveTier,
+        },
       };
     } catch (err: unknown) {
       lastError = err instanceof Error ? err : new Error(String(err));
@@ -505,7 +711,44 @@ export async function completeForWorkspace(
     }
   }
 
-  // Multi-tier Fallback: If user's key exhausted daily limit/quota, try system backup key if present
+  // Multi-key Workspace Failover: Try remaining ranked workspace keys if primary provider fails
+  for (const altKey of rankedKeys.slice(1)) {
+    if (deadlineAt && Date.now() >= deadlineAt) break;
+    const altInfo = PROVIDER_REGISTRY.find((p) => p.id === altKey.provider);
+    const altTierModels = PROVIDER_TIER_MODELS[altKey.provider]?.[effectiveTier];
+    const altModel =
+      effectiveTier === "balanced" && altKey.model
+        ? altKey.model
+        : altTierModels?.[0] ?? altKey.model ?? altInfo?.defaultModel ?? "gpt-4o-mini";
+    try {
+      const model = resolveModel(altKey.provider, altKey.apiKey, altModel);
+      const result = await generateText({
+        model,
+        system: req.systemPrompt,
+        messages: sanitizedMessages as ModelMessage[],
+        tools,
+        maxOutputTokens: req.maxTokens ?? 1500,
+        maxRetries: 0,
+        abortSignal: deadlineSignal(),
+      });
+      return {
+        text: result.text.trim(),
+        toolCalls: (result.toolCalls ?? []).map((c) => ({
+          name: c.toolName,
+          arguments: (c as { input?: Record<string, unknown> }).input ?? {},
+        })),
+        routingMeta: {
+          provider: altKey.provider,
+          model: altModel,
+          tier: effectiveTier,
+        },
+      };
+    } catch (altErr) {
+      console.warn(`[AI Provider] Backup workspace key ${altKey.provider}:${altModel} failed:`, altErr);
+    }
+  }
+
+  // Multi-tier Fallback: If user's keys exhausted daily limit/quota, try system backup key if present
   const systemGeminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   const systemOpenAiKey = process.env.OPENAI_API_KEY;
   const systemGroqKey = process.env.GROQ_API_KEY;
@@ -521,7 +764,7 @@ export async function completeForWorkspace(
       const result = await generateText({
         model,
         system: req.systemPrompt,
-        messages: req.history,
+        messages: sanitizedMessages as ModelMessage[],
         tools,
         maxOutputTokens: req.maxTokens ?? 1500,
         maxRetries: 0,
@@ -534,6 +777,11 @@ export async function completeForWorkspace(
           name: c.toolName,
           arguments: (c as { input?: Record<string, unknown> }).input ?? {},
         })),
+        routingMeta: {
+          provider: fallbackProvider,
+          model: fallbackModel,
+          tier: effectiveTier,
+        },
       };
     } catch (sysErr) {
       console.warn("[AI Provider] System fallback attempt failed:", sysErr);

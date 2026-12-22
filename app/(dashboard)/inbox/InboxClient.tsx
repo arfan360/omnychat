@@ -7,22 +7,77 @@ export interface ConversationItem {
   id: string;
   mode: "ai" | "human" | "ai_and_human" | "paused";
   lastMessageAt: string;
+  assignedAgentUserId?: string | null;
+  snoozeUntil?: string | null;
   channelType: string;
   channelName: string;
   contactName: string | null;
   contactExternalId: string;
 }
 
+export interface TeamMemberOption {
+  userId: string;
+  displayName: string;
+  email: string;
+  role: string;
+}
+
+interface MessageAttachment {
+  type?: string;
+  url?: string;
+  title?: string;
+  subtitle?: string;
+}
+
 interface MessageItem {
   id: string;
   senderType: "customer" | "ai" | "human" | "system";
   content: string;
+  attachments?: MessageAttachment[];
   deliveryStatus: string;
   createdAt: string;
 }
 
+interface CustomerOrderSummary {
+  id: string;
+  orderNumber: string;
+  totalAmount: string;
+  status: string;
+  createdAt: string | Date;
+}
+
+interface CustomerNoteSummary {
+  id: string;
+  noteText: string;
+  createdAt: string | Date;
+}
+
+interface CustomerStatsSummary {
+  successRate: number;
+  riskLabel: string;
+  totalOrders: number;
+  deliveredCount: number;
+  returnedCount: number;
+}
+
+interface CustomerProfileData {
+  contact?: {
+    id: string;
+    displayName?: string | null;
+    externalContactId?: string;
+  } | null;
+  orders?: CustomerOrderSummary[];
+  stats?: CustomerStatsSummary;
+  notes?: CustomerNoteSummary[];
+  assignedAgentUserId?: string | null;
+  snoozeUntil?: string | Date | null;
+}
+
 interface Props {
   conversations: ConversationItem[];
+  currentUserId: string;
+  teamMembers: TeamMemberOption[];
+  initialSelectedId?: string | null;
 }
 
 type DeleteAction =
@@ -30,10 +85,21 @@ type DeleteAction =
   | { type: "clear_history"; id: string; name: string }
   | { type: "message"; id: string };
 
-export default function InboxClient({ conversations: initialConversations }: Props) {
+export default function InboxClient({
+  conversations: initialConversations,
+  currentUserId,
+  teamMembers,
+  initialSelectedId = null,
+}: Props) {
   const router = useRouter();
   const [convList, setConvList] = useState<ConversationItem[]>(initialConversations);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId);
+  const [listFilter, setListFilter] = useState<"all" | "mine" | "unassigned" | "later">("all");
+  const [assignMenuOpen, setAssignMenuOpen] = useState(false);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const [followUpText, setFollowUpText] = useState("");
+  const [followUpToast, setFollowUpToast] = useState<string | null>(null);
+  const [copiedShare, setCopiedShare] = useState(false);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [replyText, setReplyText] = useState("");
@@ -43,6 +109,14 @@ export default function InboxClient({ conversations: initialConversations }: Pro
   const [deleteMenuOpen, setDeleteMenuOpen] = useState(false);
   const [activeDeleteAction, setActiveDeleteAction] = useState<DeleteAction | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
+  const [profileData, setProfileData] = useState<CustomerProfileData | null>(null);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
+  const [copilotSummary, setCopilotSummary] = useState<string | null>(null);
+  const [generatingDraft, setGeneratingDraft] = useState(false);
+  const [newNote, setNewNote] = useState("");
+  const [addingNote, setAddingNote] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Sync if initialConversations change & auto-select only on desktop screens (>=768px)
@@ -57,6 +131,199 @@ export default function InboxClient({ conversations: initialConversations }: Pro
   }, [initialConversations, selectedId]);
 
   const selectedConv = convList.find((c) => c.id === selectedId) ?? null;
+
+  // Fetch Customer Profile (Khata) when selectedId changes
+  useEffect(() => {
+    if (!selectedId) {
+      const resetTimer = window.setTimeout(() => setProfileData(null), 0);
+      return () => window.clearTimeout(resetTimer);
+    }
+    let isMounted = true;
+    const loadTimer = window.setTimeout(() => setLoadingProfile(true), 0);
+
+    fetch(`/api/inbox/customer-profile?conversationId=${selectedId}`)
+      .then((res) => res.json())
+      .then((data: CustomerProfileData) => {
+        if (!isMounted) return;
+        setProfileData(data);
+        setLoadingProfile(false);
+      })
+      .catch(() => {
+        if (isMounted) setLoadingProfile(false);
+      });
+
+    return () => {
+      isMounted = false;
+      window.clearTimeout(loadTimer);
+    };
+  }, [selectedId]);
+
+  const handleSnooze = async (hours: number) => {
+    if (!selectedId) return;
+    try {
+      const trimmedMsg = followUpText.trim();
+      if (hours > 0 && trimmedMsg) {
+        const res = await fetch("/api/inbox/follow-up", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "schedule",
+            conversationId: selectedId,
+            hours,
+            messageText: trimmedMsg,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setConvList((curr) =>
+            curr.map((c) => (c.id === selectedId ? { ...c, snoozeUntil: data.snoozeUntil } : c))
+          );
+          setFollowUpText("");
+          setFollowUpToast(`শিডিউলড (${hours} ঘণ্টা) ✓`);
+          setSnoozeMenuOpen(false);
+          setTimeout(() => setFollowUpToast(null), 2500);
+        }
+        return;
+      }
+
+      const res = await fetch("/api/inbox/snooze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: selectedId, hours }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setConvList((curr) =>
+          curr.map((c) => (c.id === selectedId ? { ...c, snoozeUntil: data.snoozeUntil || null } : c))
+        );
+        setFollowUpToast(hours > 0 ? `Later: ${hours} ঘণ্টা ✓` : "Later বাতিল ✓");
+        setSnoozeMenuOpen(false);
+        setTimeout(() => setFollowUpToast(null), 2500);
+      }
+    } catch {
+      setFollowUpToast("স্নুজ ব্যর্থ");
+    }
+  };
+
+  const handleDispatchDueFollowUps = async () => {
+    const res = await fetch("/api/inbox/follow-up", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "dispatch_due" }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setFollowUpToast(`পাঠানো হয়েছে: ${data.sentCount || 0}`);
+      setTimeout(() => setFollowUpToast(null), 3000);
+      router.refresh();
+    }
+  };
+
+  const handleAssignAgent = async (agentUserId: string | null) => {
+    if (!selectedId) return;
+    const res = await fetch("/api/inbox/assign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: selectedId,
+        assignedAgentUserId: agentUserId,
+        switchToHuman: Boolean(agentUserId),
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setConvList((curr) =>
+        curr.map((c) =>
+          c.id === selectedId
+            ? { ...c, assignedAgentUserId: agentUserId, mode: data.mode || c.mode }
+            : c
+        )
+      );
+      setAssignMenuOpen(false);
+      setFollowUpToast(agentUserId ? `ট্রান্সফার: ${data.assigneeName} ✓` : "অ্যাসাইন বাতিল ✓");
+      setTimeout(() => setFollowUpToast(null), 2500);
+    }
+  };
+
+  const buildShareText = () => {
+    if (!selectedConv) return "";
+    const customer = selectedConv.contactName || selectedConv.contactExternalId;
+    const link = typeof window !== "undefined" ? `${window.location.origin}/inbox?c=${selectedConv.id}` : `/inbox?c=${selectedConv.id}`;
+    const lastMsgs = messages.slice(-2).map((m) => `${m.senderType === "customer" ? "গ্রাহক" : "উত্তর"}: ${m.content.slice(0, 120)}`).join("\n");
+    return `কাস্টমার: ${customer} (${selectedConv.channelType})\n${copilotSummary ? `সারাংশ: ${copilotSummary}\n` : ""}${lastMsgs ? `${lastMsgs}\n` : ""}চ্যাট লিংক: ${link}`;
+  };
+
+  const handleCopyShare = async () => {
+    try {
+      await navigator.clipboard.writeText(buildShareText());
+      setCopiedShare(true);
+      setTimeout(() => setCopiedShare(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopilotDraft = async () => {
+    if (!selectedId || generatingDraft) return;
+    setGeneratingDraft(true);
+    try {
+      const res = await fetch("/api/inbox/copilot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: selectedId, action: "draft_reply" }),
+      });
+      const data = await res.json();
+      if (data.result) {
+        setReplyText(data.result);
+      }
+    } catch {
+      alert("ড্রাফট তৈরি সম্ভব হয়নি।");
+    } finally {
+      setGeneratingDraft(false);
+    }
+  };
+
+  const handleCopilotSummarize = async () => {
+    if (!selectedId) return;
+    try {
+      const res = await fetch("/api/inbox/copilot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId: selectedId, action: "summarize" }),
+      });
+      const data = await res.json();
+      if (data.result) {
+        setCopilotSummary(data.result);
+      }
+    } catch {
+      alert("সারাংশ তৈরি করা যায়নি।");
+    }
+  };
+
+  const handleAddNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newNote.trim() || !profileData?.contact?.id || addingNote) return;
+    setAddingNote(true);
+    try {
+      const res = await fetch("/api/inbox/customer-profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ contactId: profileData.contact.id, noteText: newNote.trim() }),
+      });
+      const data = await res.json();
+      if (data.success && data.note) {
+        setProfileData((prev) => (prev ? {
+          ...prev,
+          notes: [data.note, ...(prev.notes || [])],
+        } : null));
+        setNewNote("");
+      }
+    } catch {
+      alert("নোট সেভ করতে সমস্যা হয়েছে।");
+    } finally {
+      setAddingNote(false);
+    }
+  };
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -100,11 +367,12 @@ export default function InboxClient({ conversations: initialConversations }: Pro
     setReplyText("");
 
     // Optimistic message update
+    const tempId = `temp-${Date.now()}`;
     const optimisticMsg: MessageItem = {
-      id: `temp-${Date.now()}`,
+      id: tempId,
       senderType: "human",
       content: textToSend,
-      deliveryStatus: "delivered",
+      deliveryStatus: "queued",
       createdAt: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimisticMsg]);
@@ -120,11 +388,19 @@ export default function InboxClient({ conversations: initialConversations }: Pro
         }),
       });
 
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.message) {
+        setMessages((prev) => prev.map((m) => (m.id === tempId ? data.message : m)));
+        if (data.delivered === false) {
+          setFollowUpToast(`⚠️ আউটবাউন্ড ব্যর্থ: ${String(data.sendError || "").slice(0, 60)}`);
+          setTimeout(() => setFollowUpToast(null), 4500);
+        }
         router.refresh();
+      } else {
+        setMessages((prev) => prev.map((m) => (m.id === tempId ? { ...m, deliveryStatus: "failed" } : m)));
       }
     } catch {
-      // ignore
+      setMessages((prev) => prev.map((m) => (m.id === tempId ? { ...m, deliveryStatus: "failed" } : m)));
     } finally {
       setSending(false);
     }
@@ -200,13 +476,25 @@ export default function InboxClient({ conversations: initialConversations }: Pro
     }
   };
 
+  const mineCount = convList.filter((c) => c.assignedAgentUserId === currentUserId).length;
+  const unassignedCount = convList.filter((c) => !c.assignedAgentUserId).length;
+  const laterCount = convList.filter((c) => Boolean(c.snoozeUntil)).length;
+
   const filteredConversations = convList.filter((c) => {
+    if (listFilter === "mine" && c.assignedAgentUserId !== currentUserId) return false;
+    if (listFilter === "unassigned" && c.assignedAgentUserId) return false;
+    if (listFilter === "later" && !c.snoozeUntil) return false;
     const query = searchQuery.toLowerCase().trim();
     if (!query) return true;
     const name = (c.contactName || c.contactExternalId).toLowerCase();
     const channel = (c.channelName || c.channelType).toLowerCase();
     return name.includes(query) || channel.includes(query);
   });
+
+  const getAssigneeLabel = (userId?: string | null) => {
+    if (!userId) return null;
+    return teamMembers.find((m) => m.userId === userId)?.displayName || "Agent";
+  };
 
   const getChannelIcon = (type: string) => {
     switch (type.toLowerCase()) {
@@ -248,15 +536,38 @@ export default function InboxClient({ conversations: initialConversations }: Pro
           selectedId ? "hidden md:flex" : "flex"
         }`}
       >
-        {/* Search header */}
-        <div className="p-3 border-b border-neutral-200 dark:border-neutral-800">
+        {/* Search header & compact filter tabs */}
+        <div className="p-3 border-b border-neutral-200 dark:border-neutral-800 space-y-2">
           <input
             type="text"
-            placeholder="Search conversations / খুঁজুন..."
+            placeholder="খুঁজুন..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-blue-500/30"
           />
+          <div className="flex items-center gap-1 overflow-x-auto text-[10px]">
+            {(
+              [
+                { id: "all", label: `সব (${convList.length})` },
+                { id: "mine", label: `আমার (${mineCount})` },
+                { id: "unassigned", label: `খালি (${unassignedCount})` },
+                { id: "later", label: `⏰ Later (${laterCount})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setListFilter(tab.id)}
+                className={`px-2 py-1 rounded-full font-semibold whitespace-nowrap cursor-pointer transition ${
+                  listFilter === tab.id
+                    ? "bg-neutral-900 dark:bg-white text-white dark:text-neutral-900"
+                    : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* List items */}
@@ -291,16 +602,26 @@ export default function InboxClient({ conversations: initialConversations }: Pro
                   <div className="flex items-center justify-between gap-2 mt-1">
                     <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
                       {c.channelName || c.channelType}
+                      {getAssigneeLabel(c.assignedAgentUserId) ? ` • @${getAssigneeLabel(c.assignedAgentUserId)}` : ""}
                     </p>
-                    <span
-                      className={`text-[9px] font-semibold px-2 py-0.5 rounded-full ${
-                        c.mode === "ai"
-                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                          : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                      }`}
-                    >
-                      {c.mode === "ai" ? "AI" : "Human"}
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {c.snoozeUntil && (
+                        <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                          ⏰
+                        </span>
+                      )}
+                      <span
+                        className={`text-[9px] font-semibold px-2 py-0.5 rounded-full ${
+                          c.mode === "ai"
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                            : c.mode === "paused"
+                            ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                            : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                        }`}
+                      >
+                        {c.mode === "ai" ? "AI" : c.mode === "paused" ? "Paused" : "Human"}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </button>
@@ -412,79 +733,401 @@ export default function InboxClient({ conversations: initialConversations }: Pro
                     </>
                   )}
                 </div>
+
+                {/* Assign / Transfer to Team Member */}
+                <div className="relative">
+                  <button
+                    onClick={() => {
+                      setAssignMenuOpen((prev) => !prev);
+                      setShareMenuOpen(false);
+                      setSnoozeMenuOpen(false);
+                    }}
+                    className="p-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 text-xs transition cursor-pointer flex items-center gap-1"
+                    title="টিম মেম্বারের কাছে ট্রান্সফার করুন"
+                  >
+                    <span>👤</span>
+                    <span className="hidden lg:inline text-[11px] font-medium max-w-20 truncate">
+                      {getAssigneeLabel(selectedConv.assignedAgentUserId) || "Assign"}
+                    </span>
+                  </button>
+                  {assignMenuOpen && (
+                    <>
+                      <div className="fixed inset-0 z-20" onClick={() => setAssignMenuOpen(false)} />
+                      <div className="absolute right-0 mt-1.5 w-52 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-lg z-30 py-1 text-xs">
+                        <p className="px-3 py-1 text-[10px] font-bold text-neutral-400">এজেন্ট নির্বাচন করুন</p>
+                        {teamMembers.map((m) => (
+                          <button
+                            key={m.userId}
+                            type="button"
+                            onClick={() => void handleAssignAgent(m.userId)}
+                            className={`w-full text-left px-3 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-700 flex items-center justify-between ${
+                              selectedConv.assignedAgentUserId === m.userId ? "font-bold text-blue-600" : ""
+                            }`}
+                          >
+                            <span className="truncate">{m.displayName}</span>
+                            <span className="text-[9px] text-neutral-400 uppercase">{m.role}</span>
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => void handleAssignAgent(null)}
+                          className="w-full text-left px-3 py-1.5 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-700 border-t border-neutral-100 dark:border-neutral-700"
+                        >
+                          ✕ অনির্ধারিত রাখুন
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* External Forward / Share Handoff */}
+                <div className="relative">
+                  <button
+                    onClick={() => {
+                      setShareMenuOpen((prev) => !prev);
+                      setAssignMenuOpen(false);
+                      setSnoozeMenuOpen(false);
+                    }}
+                    className="p-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-xs transition cursor-pointer"
+                    title="WhatsApp/Telegram বা লিংকে শেয়ার করুন"
+                  >
+                    ↗️
+                  </button>
+                  {shareMenuOpen && (
+                    <>
+                      <div className="fixed inset-0 z-20" onClick={() => setShareMenuOpen(false)} />
+                      <div className="absolute right-0 mt-1.5 w-60 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-lg z-30 p-2 space-y-1.5 text-xs">
+                        <p className="px-1 text-[10px] font-bold text-neutral-400">বাইরে ফরোয়ার্ড / শেয়ার</p>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyShare()}
+                          className="w-full text-left px-2.5 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-700 hover:bg-neutral-200 font-semibold cursor-pointer"
+                        >
+                          {copiedShare ? "✅ কপি হয়েছে!" : "📋 সারাংশ ও লিংক কপি"}
+                        </button>
+                        <a
+                          href={`https://wa.me/?text=${encodeURIComponent(buildShareText())}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-semibold"
+                        >
+                          🟢 WhatsApp-এ পাঠান
+                        </a>
+                        <a
+                          href={`https://t.me/share/url?text=${encodeURIComponent(buildShareText())}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 font-semibold"
+                        >
+                          ✈️ Telegram-এ পাঠান
+                        </a>
+                        <p className="text-[9px] text-neutral-400 px-1 leading-tight">
+                          Meta ব্যক্তিগত FB আইডিতে অটো-DM অনুমোদন করে না; লিংক কপি করে Messenger-এ দিন।
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Later (Snooze + Scheduled Follow-up Message) Dropdown */}
+                <div className="relative">
+                  <button
+                    onClick={() => {
+                      setSnoozeMenuOpen((prev) => !prev);
+                      setAssignMenuOpen(false);
+                      setShareMenuOpen(false);
+                    }}
+                    className={`p-1.5 rounded-lg border text-xs transition cursor-pointer flex items-center gap-1 ${
+                      selectedConv.snoozeUntil
+                        ? "border-indigo-300 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800"
+                        : "border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300"
+                    }`}
+                    title="Later / ফলো-আপ মেসেজ শিডিউল"
+                  >
+                    <span>⏰</span>
+                    <span className="hidden sm:inline text-[11px] font-medium">Later</span>
+                  </button>
+
+                  {snoozeMenuOpen && (
+                    <>
+                      <div className="fixed inset-0 z-20" onClick={() => setSnoozeMenuOpen(false)} />
+                      <div className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-lg z-30 p-2.5 text-xs space-y-2">
+                        <p className="text-[10px] font-bold text-neutral-400">পরে ফলো-আপ / শিডিউল মেসেজ</p>
+                        <input
+                          type="text"
+                          value={followUpText}
+                          onChange={(e) => setFollowUpText(e.target.value)}
+                          placeholder="ঐচ্ছিক মেসেজ (সময় হলে যাবে)…"
+                          className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 px-2.5 py-1.5 text-[11px]"
+                        />
+                        <div className="grid grid-cols-3 gap-1">
+                          <button onClick={() => void handleSnooze(1)} className="px-2 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-700 hover:bg-blue-50 text-[10px] font-semibold cursor-pointer">
+                            ১ ঘণ্টা
+                          </button>
+                          <button onClick={() => void handleSnooze(3)} className="px-2 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-700 hover:bg-blue-50 text-[10px] font-semibold cursor-pointer">
+                            ৩ ঘণ্টা
+                          </button>
+                          <button onClick={() => void handleSnooze(24)} className="px-2 py-1.5 rounded-lg bg-neutral-100 dark:bg-neutral-700 hover:bg-blue-50 text-[10px] font-semibold cursor-pointer">
+                            আগামীকাল
+                          </button>
+                        </div>
+                        <div className="flex items-center justify-between pt-1.5 border-t border-neutral-100 dark:border-neutral-700">
+                          <button onClick={() => void handleDispatchDueFollowUps()} className="text-[10px] font-semibold text-blue-600 hover:underline cursor-pointer">
+                            📤 সময় হওয়াগুলো পাঠান
+                          </button>
+                          <button onClick={() => void handleSnooze(0)} className="text-[10px] text-red-500 hover:underline cursor-pointer">
+                            বাতিল
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Customer 360 Khata Sidebar Toggle */}
+                <button
+                  onClick={() => setShowProfile((prev) => !prev)}
+                  className={`p-1.5 rounded-lg border transition cursor-pointer flex items-center gap-1 ${
+                    showProfile
+                      ? "bg-blue-50 dark:bg-blue-950/40 text-blue-600 border-blue-200 dark:border-blue-800 font-bold"
+                      : "border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300"
+                  }`}
+                  title="গ্রাহকের খাতা (অর্ডার, নোট ও কুরিয়ার ট্র্যাকিং)"
+                >
+                  <span>📋</span>
+                  <span className="hidden sm:inline text-[11px]">খাতা</span>
+                </button>
               </div>
             </div>
 
-            {/* Messages Body */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-neutral-50/50 dark:bg-neutral-950/40">
-              {loadingMessages ? (
-                <div className="flex items-center justify-center h-full text-xs text-neutral-400">
-                  মেসেজ লোড হচ্ছে…
-                </div>
-              ) : messages.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-xs text-neutral-400 gap-1">
-                  <span>💬</span>
-                  <p>এই কনভারসেশনে কোনো মেসেজ নেই।</p>
-                </div>
-              ) : (
-                messages.map((m) => {
-                  const isCustomer = m.senderType === "customer";
-                  const isAi = m.senderType === "ai";
-                  const isHuman = m.senderType === "human";
+            {followUpToast && (
+              <div className="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/50 border-b border-blue-200 dark:border-blue-800 text-[11px] font-semibold text-blue-700 dark:text-blue-200 text-center">
+                {followUpToast}
+              </div>
+            )}
 
-                  return (
-                    <div
-                      key={m.id}
-                      className={`flex flex-col group ${isCustomer ? "items-start" : "items-end"}`}
-                    >
-                      <div className="flex items-center gap-1.5 mb-1 px-1">
-                        <span className="text-[10px] font-medium text-neutral-400 dark:text-neutral-500">
-                          {isCustomer
-                            ? "Customer"
-                            : isAi
-                            ? "🤖 Omnichat AI"
-                            : isHuman
-                            ? "👤 Store Agent"
-                            : "System"}
-                        </span>
-                        <span className="text-[9px] text-neutral-400 dark:text-neutral-500">
-                          {new Date(m.createdAt).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </span>
-                        {/* Single Message Delete Button (visible on hover or tap) */}
-                        <button
-                          onClick={() => setActiveDeleteAction({ type: "message", id: m.id })}
-                          title="এই মেসেজটি মুছুন"
-                          className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 text-neutral-400 hover:text-red-500 rounded text-[10px]"
-                        >
-                          🗑️
-                        </button>
-                      </div>
+            {/* Main Chat + Customer 360 Container */}
+            <div className="flex-1 flex overflow-hidden">
+              {/* Messages Body */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-neutral-50/50 dark:bg-neutral-950/40">
+                {loadingMessages ? (
+                  <div className="flex items-center justify-center h-full text-xs text-neutral-400">
+                    মেসেজ লোড হচ্ছে…
+                  </div>
+                ) : messages.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center h-full text-xs text-neutral-400 gap-1">
+                    <span>💬</span>
+                    <p>এই কনভারসেশনে কোনো মেসেজ নেই।</p>
+                  </div>
+                ) : (
+                  messages.map((m) => {
+                    const isCustomer = m.senderType === "customer";
+                    const isAi = m.senderType === "ai";
+                    const isHuman = m.senderType === "human";
 
+                    return (
                       <div
-                        className={`max-w-md rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-xs ${
-                          isCustomer
-                            ? "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 border border-neutral-200 dark:border-neutral-700/60 rounded-tl-xs"
-                            : isAi
-                            ? "bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 rounded-tr-xs"
-                            : "bg-blue-600 text-white rounded-tr-xs"
-                        }`}
+                        key={m.id}
+                        className={`flex flex-col group ${isCustomer ? "items-start" : "items-end"}`}
                       >
-                        {m.content}
+                        <div className="flex items-center gap-1.5 mb-1 px-1">
+                          <span className="text-[10px] font-medium text-neutral-400 dark:text-neutral-500">
+                            {isCustomer
+                              ? "Customer"
+                              : isAi
+                              ? "🤖 Omnichat AI"
+                              : isHuman
+                              ? "👤 Store Agent"
+                              : "System"}
+                          </span>
+                          <span className="text-[9px] text-neutral-400 dark:text-neutral-500">
+                            {new Date(m.createdAt).toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
+                          {/* Single Message Delete Button (visible on hover or tap) */}
+                          <button
+                            onClick={() => setActiveDeleteAction({ type: "message", id: m.id })}
+                            title="এই মেসেজটি মুছুন"
+                            className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5 text-neutral-400 hover:text-red-500 rounded text-[10px]"
+                          >
+                            🗑️
+                          </button>
+                        </div>
+
+                        <div
+                          className={`max-w-md rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-xs space-y-2 ${
+                            isCustomer
+                              ? "bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 border border-neutral-200 dark:border-neutral-700/60 rounded-tl-xs"
+                              : isAi
+                              ? "bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 rounded-tr-xs"
+                              : "bg-blue-600 text-white rounded-tr-xs"
+                          }`}
+                        >
+                          {Array.isArray(m.attachments) && m.attachments.some((a) => a.type === "image" && a.url && /^https?:|^data:/i.test(a.url)) && (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {m.attachments
+                                .filter((a) => a.type === "image" && a.url && /^https?:|^data:/i.test(a.url))
+                                .slice(0, 6)
+                                .map((a, idx) => (
+                                  <div key={idx} className="rounded-lg overflow-hidden bg-black/10">
+                                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                                    <img src={a.url} alt={a.title || "Attachment"} className="w-full h-24 object-cover" />
+                                    {a.title && <p className="text-[9px] px-1.5 py-0.5 truncate opacity-90">{a.title}</p>}
+                                  </div>
+                                ))}
+                            </div>
+                          )}
+                          <p className="whitespace-pre-wrap">{m.content}</p>
+                          {!isCustomer && m.deliveryStatus === "failed" && (
+                            <span className="inline-block text-[9px] px-1.5 py-0.5 rounded bg-red-500/20 text-red-100 font-semibold">
+                              ⚠️ চ্যানেলে পাঠানো যায়নি
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Customer 360 Khata Sidebar Panel */}
+              {showProfile && (
+                <div className="w-72 lg:w-80 border-l border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-4 overflow-y-auto space-y-4 text-xs animate-in slide-in-from-right-2">
+                  <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-2">
+                    <h4 className="font-bold text-neutral-900 dark:text-neutral-100 flex items-center gap-1.5">
+                      <span>📋</span>
+                      <span>গ্রাহকের খাতা (Profile)</span>
+                    </h4>
+                    <button onClick={() => setShowProfile(false)} className="text-neutral-400 hover:text-neutral-700 cursor-pointer">✕</button>
+                  </div>
+
+                  {loadingProfile ? (
+                    <p className="text-neutral-400 text-center py-6">লোড হচ্ছে…</p>
+                  ) : (
+                    <>
+                      {/* Delivery Success Rate & Fraud Score */}
+                      {profileData?.stats && (
+                        <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-800/40 p-3 space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-neutral-700 dark:text-neutral-300">ডেলিভারি সাকসেস রেট</span>
+                            <span className={`font-bold font-mono text-sm ${profileData.stats.successRate >= 80 ? "text-emerald-600" : "text-amber-600"}`}>
+                              {profileData.stats.successRate}%
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-neutral-500 leading-tight">{profileData.stats.riskLabel}</p>
+                          <div className="flex justify-between text-[10px] text-neutral-400 pt-1.5 border-t border-neutral-200 dark:border-neutral-700">
+                            <span>অর্ডার: {profileData.stats.totalOrders}</span>
+                            <span>সফল: {profileData.stats.deliveredCount}</span>
+                            <span>রিটার্ন: {profileData.stats.returnedCount}</span>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Past Orders */}
+                      <div className="space-y-2">
+                        <p className="font-bold text-neutral-700 dark:text-neutral-300">অর্ডার হিস্ট্রি ({profileData?.orders?.length || 0})</p>
+                        {profileData?.orders?.length === 0 ? (
+                          <p className="text-neutral-400 text-[11px]">কোনো পূর্ববর্তী অর্ডার নেই।</p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                            {profileData?.orders?.map((ord: CustomerOrderSummary) => (
+                              <div key={ord.id} className="p-2 rounded-lg border border-neutral-200 dark:border-neutral-700/60 bg-neutral-50 dark:bg-neutral-800/60 space-y-0.5">
+                                <div className="flex items-center justify-between font-mono">
+                                  <span className="font-bold text-[11px] text-blue-600 dark:text-blue-400">{ord.orderNumber}</span>
+                                  <span className="font-bold text-neutral-900 dark:text-neutral-100">৳{ord.totalAmount}</span>
+                                </div>
+                                <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                                  <span>{new Date(ord.createdAt).toLocaleDateString("bn-BD")}</span>
+                                  <span className="capitalize">{ord.status}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Team Internal Notes */}
+                      <div className="space-y-2 border-t border-neutral-100 dark:border-neutral-800 pt-3">
+                        <p className="font-bold text-neutral-700 dark:text-neutral-300">টিমের অভ্যন্তরীণ নোট</p>
+                        <form onSubmit={handleAddNote} className="flex gap-1.5">
+                          <input
+                            type="text"
+                            placeholder="নোট লিখুন..."
+                            value={newNote}
+                            onChange={(e) => setNewNote(e.target.value)}
+                            className="flex-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 px-2.5 py-1.5 text-[11px]"
+                          />
+                          <button
+                            type="submit"
+                            disabled={addingNote || !newNote.trim()}
+                            className="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white font-bold text-[11px] disabled:opacity-40 cursor-pointer"
+                          >
+                            যোগ
+                          </button>
+                        </form>
+
+                        <div className="space-y-1 max-h-32 overflow-y-auto">
+                          {profileData?.notes?.map((n: CustomerNoteSummary) => (
+                            <div key={n.id} className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 text-[11px] text-amber-900 dark:text-amber-200">
+                              <p>{n.noteText}</p>
+                              <span className="text-[9px] text-neutral-400 block mt-0.5">{new Date(n.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
-              <div ref={messagesEndRef} />
+            </div>
+
+            {/* AI Copilot & Summary Bar */}
+            {copilotSummary && (
+              <div className="mx-3 my-1 p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 flex items-start justify-between text-xs text-blue-900 dark:text-blue-200 animate-in fade-in">
+                <div className="flex items-start gap-2">
+                  <span className="text-sm">📝</span>
+                  <div>
+                    <span className="font-bold">সারাংশ: </span>
+                    <span>{copilotSummary}</span>
+                  </div>
+                </div>
+                <button onClick={() => setCopilotSummary(null)} className="text-neutral-400 hover:text-neutral-700 ml-2 cursor-pointer">✕</button>
+              </div>
+            )}
+
+            {/* Copilot Action Toolbar */}
+            <div className="px-3 pt-2 bg-white dark:bg-neutral-900 flex items-center gap-2 border-t border-neutral-100 dark:border-neutral-800">
+              <button
+                type="button"
+                onClick={handleCopilotDraft}
+                disabled={generatingDraft}
+                className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 hover:text-blue-600 transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
+                <span>{generatingDraft ? "তৈরি হচ্ছে…" : "AI ড্রাফট রিপ্লাই"}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopilotSummarize}
+                className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 transition flex items-center gap-1 cursor-pointer"
+              >
+                <span>📝</span>
+                <span>সারাংশ</span>
+              </button>
+
+              <span className="text-[10px] text-neutral-400 ml-auto hidden sm:inline">
+                টিপস: চ্যাটে শুধু ডট (.) দিলে এআই বন্ধ হয়
+              </span>
             </div>
 
             {/* Reply Input Bar */}
             <form
               onSubmit={handleSendReply}
-              className="p-3 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex items-center gap-2"
+              className="p-3 bg-white dark:bg-neutral-900 flex items-center gap-2"
             >
               <input
                 type="text"

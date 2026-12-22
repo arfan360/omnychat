@@ -2,6 +2,8 @@ import { getSession } from "@/lib/auth/session";
 import { db } from "@/db";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { pendingAiActions } from "@/db/schema.connected-apps";
+import { messages } from "@/db/schema.channels";
+import { sendOutboundConversationMessage } from "@/lib/messaging/outbound";
 import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 
@@ -15,11 +17,44 @@ async function decideAction(formData: FormData) {
 
   const actionId = String(formData.get("actionId"));
   const decision = String(formData.get("decision")) as "approved" | "rejected";
+  const wsId = context.activeWorkspace.id;
+
+  const [action] = await db
+    .select()
+    .from(pendingAiActions)
+    .where(and(eq(pendingAiActions.id, actionId), eq(pendingAiActions.workspaceId, wsId)))
+    .limit(1);
+
+  if (!action) return;
 
   await db
     .update(pendingAiActions)
     .set({ status: decision, decidedBy: session.userId, decidedAt: new Date() })
-    .where(and(eq(pendingAiActions.id, actionId), eq(pendingAiActions.workspaceId, context.activeWorkspace.id)));
+    .where(and(eq(pendingAiActions.id, actionId), eq(pendingAiActions.workspaceId, wsId)));
+
+  // Execute approved review-request messages right away
+  if (decision === "approved" && action.toolName === "send_review_request") {
+    const payload = (action.payload ?? {}) as { conversationId?: string; messageText?: string };
+    const convId = payload.conversationId || action.conversationId;
+    const msgText = payload.messageText?.trim();
+    if (convId && msgText) {
+      const sent = await sendOutboundConversationMessage(wsId, convId, msgText).catch(() => ({
+        ok: false as const,
+        channelType: "unknown",
+        error: "Dispatch failed",
+      }));
+      await db
+        .insert(messages)
+        .values({
+          workspaceId: wsId,
+          conversationId: convId,
+          senderType: "system",
+          content: msgText,
+          deliveryStatus: sent.ok ? "delivered" : "failed",
+        })
+        .catch(() => {});
+    }
+  }
 
   revalidatePath("/approvals");
 }
@@ -84,8 +119,10 @@ export default async function ApprovalsPage() {
 
         {actions.length === 0 ? (
           <div className="text-center py-12 bg-white dark:bg-neutral-900 border border-dashed border-neutral-200 dark:border-neutral-800 rounded-2xl space-y-2">
-            <span className="text-3xl">✨</span>
-            <p className="text-sm font-medium text-neutral-700 dark:text-neutral-300">কোনো অনুমোদন বাকি নেই</p>
+            <div className="w-11 h-11 mx-auto rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
+            </div>
+            <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">কোনো অনুমোদন বাকি নেই</p>
             <p className="text-xs text-neutral-400 dark:text-neutral-500">
               এআই কোনো সংবেদনশীল কার্যক্রম শুরু করলে এখানে দেখা যাবে।
             </p>
@@ -102,6 +139,12 @@ export default async function ApprovalsPage() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">{action.actionSummary}</p>
+                  {action.toolName === "send_review_request" &&
+                    typeof (action.payload as { messageText?: unknown } | null)?.messageText === "string" && (
+                      <p className="mt-2 rounded-xl bg-slate-50 dark:bg-neutral-950 border border-slate-200 dark:border-neutral-800 px-3 py-2 text-xs text-slate-700 dark:text-neutral-300 leading-relaxed">
+                        &ldquo;{(action.payload as { messageText: string }).messageText}&rdquo;
+                      </p>
+                    )}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
                     <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono">{action.toolName}</span>
                     <span className="text-[11px] text-neutral-400">

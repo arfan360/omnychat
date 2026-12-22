@@ -64,12 +64,14 @@ export const conversations = pgTable("conversations", {
   status: conversationStatusEnum("status").notNull().default("open"),
   mode: conversationModeEnum("mode").notNull().default("ai"),
   assignedAgentUserId: uuid("assigned_agent_user_id").references(() => users.id),
+  snoozeUntil: timestamp("snooze_until", { withTimezone: true }),
   lastMessageAt: timestamp("last_message_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   workspaceIdx: index("conversations_workspace_idx").on(table.workspaceId),
   statusIdx: index("conversations_workspace_status_idx").on(table.workspaceId, table.status),
   lastMsgIdx: index("conversations_last_message_idx").on(table.workspaceId, table.lastMessageAt),
+  snoozeIdx: index("conversations_snooze_idx").on(table.workspaceId, table.snoozeUntil),
 }));
 
 export const senderTypeEnum = pgEnum("sender_type", ["customer", "ai", "human", "system"]);

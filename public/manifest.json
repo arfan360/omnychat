@@ -1,8 +1,8 @@
 {
-  "name": "Omnichat AI",
+  "name": "Omnichat AI Studio",
   "short_name": "Omnichat",
-  "description": "Omnichannel AI Chatbot & Calling Platform",
-  "start_url": "/dashboard",
+  "description": "Omnichannel AI Command Agent, Video Auto-Publisher, Software Studio & Calling Platform",
+  "start_url": "/command-agent",
   "display": "standalone",
   "background_color": "#0a0a0c",
   "theme_color": "#0a0a0c",
@@ -12,6 +12,24 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "AI Command Agent",
+      "url": "/command-agent"
+    },
+    {
+      "name": "Video API & Auto-Publish",
+      "url": "/command-agent?tab=video"
+    },
+    {
+      "name": "File & Software Studio",
+      "url": "/command-agent?tab=studio"
+    },
+    {
+      "name": "Dashboard",
+      "url": "/dashboard"
     }
   ]
 }

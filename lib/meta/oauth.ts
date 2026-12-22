@@ -87,7 +87,11 @@ export function verifyOAuthState(state: string): MetaOAuthState | null {
 /**
  * Builds the Meta OAuth Dialog URL.
  */
-export function getMetaAuthDialogUrl(workspaceId: string, userId: string): { url: string; error?: string } {
+export function getMetaAuthDialogUrl(
+  workspaceId: string,
+  userId: string,
+  opts?: { includeVideoScopes?: boolean; returnTo?: string }
+): { url: string; error?: string } {
   const { appId, redirectUri } = getAppCredentials();
   if (!appId) {
     return {
@@ -104,6 +108,7 @@ export function getMetaAuthDialogUrl(workspaceId: string, userId: string): { url
     "instagram_basic",
     "instagram_manage_messages",
     "public_profile",
+    ...(opts?.includeVideoScopes ? ["pages_manage_posts", "publish_video"] : []),
   ].join(",");
 
   const params = new URLSearchParams({

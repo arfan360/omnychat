@@ -32,13 +32,16 @@ export async function POST(request: NextRequest) {
     if (!valid) {
       return NextResponse.json({ error: "Invalid QStash signature" }, { status: 401 });
     }
+  } else if (process.env.NODE_ENV === "production") {
+    // Fail closed in production — never accept unsigned job payloads
+    return NextResponse.json(
+      { error: "Queue signing key is not configured on this server." },
+      { status: 503 }
+    );
   } else {
-    // No signing key configured (matches lib/queue/events.ts's inline
-    // fallback path for the same reason — no live Upstash account in
-    // this build). Logged loudly; must be fixed before production.
+    // Local dev convenience only; blocked automatically in production
     console.warn(
-      "[queue] QSTASH_CURRENT_SIGNING_KEY not set — accepting this request WITHOUT " +
-        "signature verification. Configure Upstash QStash before production."
+      "[queue] QSTASH_CURRENT_SIGNING_KEY not set — accepting unsigned request in development only."
     );
   }
 

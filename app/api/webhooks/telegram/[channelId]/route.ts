@@ -132,6 +132,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   await db.update(conversations).set({ lastMessageAt: new Date() }).where(eq(conversations.id, conversationId));
 
+  // Dot (.) Quick Human Takeover Toggle (matches Facebook & WhatsApp)
+  if (text.trim() === ".") {
+    const nextMode = mode === "ai" ? "human" : "ai";
+    await db.update(conversations).set({ mode: nextMode }).where(eq(conversations.id, conversationId));
+    return NextResponse.json({ received: true });
+  }
+
   if (channel.aiReplyEnabled && mode !== "human" && mode !== "paused") {
     const [agent] = await db
       .select({ id: aiAgents.id })

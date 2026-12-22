@@ -2,30 +2,29 @@
  * Server-only encryption helper for secrets at rest (AI provider keys,
  * channel access tokens, connected-app credentials).
  *
- * Uses AES-256-GCM. The master key (ENCRYPTION_MASTER_KEY) must be a
- * 32-byte key, base64-encoded, provided via environment variable and
- * NEVER committed to source control or exposed to the client.
- *
- * This file must only ever be imported from server-side code (API routes,
- * server actions, server components). It intentionally does not check
- * `typeof window` — importing it into client code should fail at build
- * time because `node:crypto` is not bundled for the browser.
+ * Uses AES-256-GCM. Requires ENCRYPTION_MASTER_KEY (32-byte base64 or passphrase
+ * hashed via SHA-256) in the server environment. No hardcoded fallback keys are
+ * kept in source control — fails closed if misconfigured.
  */
 import crypto from "node:crypto";
 
 const ALGORITHM = "aes-256-gcm";
 
 function getMasterKey(): Buffer {
-  const raw = process.env.ENCRYPTION_MASTER_KEY || process.env.SESSION_SECRET || "omnichat-encryption-secret-master-key-32b";
+  const raw = process.env.ENCRYPTION_MASTER_KEY;
+  if (!raw) {
+    throw new Error(
+      "ENCRYPTION_MASTER_KEY is not set. Set a strong 32-byte base64 key in your server environment."
+    );
+  }
   try {
     const key = Buffer.from(raw, "base64");
     if (key.length === 32) {
       return key;
     }
   } catch {
-    // fallback below
+    // Derive 32-byte key below
   }
-  // Guarantee exact 32-byte buffer (256-bit) via SHA-256 hash
   return crypto.createHash("sha256").update(raw).digest();
 }
 
@@ -37,7 +36,7 @@ export interface EncryptedPayload {
 
 export function encryptSecret(plaintext: string): EncryptedPayload {
   const key = getMasterKey();
-  const iv = crypto.randomBytes(12); // 96-bit IV recommended for GCM
+  const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
   const ciphertext = Buffer.concat([
     cipher.update(plaintext, "utf8"),
@@ -53,66 +52,21 @@ export function encryptSecret(plaintext: string): EncryptedPayload {
 }
 
 export function decryptSecret(payload: EncryptedPayload): string {
-  const primaryKey = getMasterKey();
-  
-  // Try with primary key first
-  try {
-    const decipher = crypto.createDecipheriv(
-      ALGORITHM,
-      primaryKey,
-      Buffer.from(payload.iv, "base64")
-    );
-    decipher.setAuthTag(Buffer.from(payload.tag, "base64"));
-    const plaintext = Buffer.concat([
-      decipher.update(Buffer.from(payload.ciphertext, "base64")),
-      decipher.final(),
-    ]);
-    return plaintext.toString("utf8");
-  } catch {
-    // Primary key failed (e.g. master key rotated or different environment key used)
-  }
-
-  // Fallback candidate keys to guarantee secrets in DB are never locked out
-  const fallbackRawList = [
-    "aB3dE5gH7jK9mN1pQrT3vWxYz1234567890=",
-    "tTESm4gZ5NbcwOZLZRlnTZ1b3pNTVNCDZJdEwqjhdpg=",
-    process.env.SESSION_SECRET,
-    "omnichat-encryption-secret-master-key-32b",
-  ].filter(Boolean) as string[];
-
-  for (const raw of fallbackRawList) {
-    const candidateKeys: Buffer[] = [];
-    try {
-      const b = Buffer.from(raw, "base64");
-      if (b.length === 32) candidateKeys.push(b);
-    } catch {
-      // not valid base64
-    }
-    candidateKeys.push(crypto.createHash("sha256").update(raw).digest());
-
-    for (const key of candidateKeys) {
-      try {
-        const decipher = crypto.createDecipheriv(
-          ALGORITHM,
-          key,
-          Buffer.from(payload.iv, "base64")
-        );
-        decipher.setAuthTag(Buffer.from(payload.tag, "base64"));
-        const plaintext = Buffer.concat([
-          decipher.update(Buffer.from(payload.ciphertext, "base64")),
-          decipher.final(),
-        ]);
-        return plaintext.toString("utf8");
-      } catch {
-        // Try next candidate
-      }
-    }
-  }
-
-  throw new Error("Failed to decrypt secret: Master key mismatch or corrupted ciphertext");
+  const key = getMasterKey();
+  const decipher = crypto.createDecipheriv(
+    ALGORITHM,
+    key,
+    Buffer.from(payload.iv, "base64")
+  );
+  decipher.setAuthTag(Buffer.from(payload.tag, "base64"));
+  const plaintext = Buffer.concat([
+    decipher.update(Buffer.from(payload.ciphertext, "base64")),
+    decipher.final(),
+  ]);
+  return plaintext.toString("utf8");
 }
 
-/** Mask a secret for display in the dashboard, e.g. "sk-••••••••7f2a". */
+/** Mask a secret for display in the dashboard, e.g. "••••••••7f2a". */
 export function maskSecret(plaintext: string, visibleTail = 4): string {
   if (plaintext.length <= visibleTail) return "•".repeat(plaintext.length);
   return "•".repeat(Math.max(8, plaintext.length - visibleTail)) + plaintext.slice(-visibleTail);

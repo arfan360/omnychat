@@ -76,6 +76,8 @@ class MainActivity : ComponentActivity() {
         add(Manifest.permission.CALL_PHONE)
         add(Manifest.permission.READ_PHONE_STATE)
         add(Manifest.permission.READ_CALL_LOG)
+        add(Manifest.permission.READ_SMS)
+        add(Manifest.permission.RECEIVE_SMS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             add(Manifest.permission.READ_PHONE_NUMBERS)
             add(Manifest.permission.ANSWER_PHONE_CALLS)
@@ -292,6 +294,8 @@ fun GatewayScreen(
     var logItems by remember {
         mutableStateOf(OmnichatService.logList.toList())
     }
+    var isImportingSms by remember { mutableStateOf(false) }
+    var smsImportProgress by remember { mutableStateOf<SmsReader.ImportProgress?>(null) }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -870,6 +874,147 @@ fun GatewayScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626))
                     ) {
                         Text("⛔ STOP GATEWAY SERVICE", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // SMS Accounting & Sales System Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
+            border = BorderStroke(1.dp, Color(0xFF334155))
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .background(Color(0xFF059669), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "📱", fontSize = 18.sp)
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "SMS Sales & হিসাব (Accounting Sync)",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Inbox ও Sent SMS থেকে স্বয়ংক্রিয় বিক্রয় ও হিসাব তৈরি",
+                            fontSize = 11.sp,
+                            color = Color(0xFF94A3B8)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Text(
+                    text = "🔒 ব্যক্তিগত SMS সম্পূর্ণ নিরাপদ: ডিভাইসেই ফিল্টার করা হয়, শুধুমাত্র ব্যবসায়িক SMS ড্যাশবোর্ডে যোগ হয়।",
+                    fontSize = 11.sp,
+                    color = Color(0xFF34D399),
+                    lineHeight = 15.sp
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = {
+                        if (isImportingSms) return@Button
+                        if (serverUrl.isBlank() || deviceToken.isBlank()) {
+                            Toast.makeText(context, "দয়া করে প্রথমে Server URL ও Device Token দিন", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val hasSmsPerm = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.READ_SMS
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                        if (!hasSmsPerm) {
+                            Toast.makeText(context, "অনুগ্রহ করে ফোনের SMS পারমিশন দিন", Toast.LENGTH_LONG).show()
+                            return@Button
+                        }
+
+                        isImportingSms = true
+                        coroutineScope.launch {
+                            try {
+                                SmsReader.runImport(
+                                    context = context,
+                                    serverUrl = serverUrl,
+                                    deviceToken = deviceToken,
+                                    checkpointTimestamp = 0
+                                ) { progress ->
+                                    smsImportProgress = progress
+                                    if (progress.isFinished) {
+                                        isImportingSms = false
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                isImportingSms = false
+                                Toast.makeText(context, "Import ত্রুটি: ${e.message}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isImportingSms) Color(0xFFD97706) else Color(0xFF059669)
+                    ),
+                    enabled = !isImportingSms
+                ) {
+                    Text(
+                        text = if (isImportingSms) "⏳ পুরোনো SMS বিশ্লেষণ হচ্ছে..." else "📥 পুরোনো SMS Import করুন (Import Old SMS)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+
+                if (smsImportProgress != null) {
+                    val p = smsImportProgress!!
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (p.error != null) Color(0xFF450A0A)
+                            else if (p.isFinished) Color(0xFF064E3B)
+                            else Color(0xFF0F172A)
+                        )
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            if (p.error != null) {
+                                Text(
+                                    text = "❌ ত্রুটি: ${p.error}",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFFFCA5A5)
+                                )
+                            } else if (p.isFinished) {
+                                Text(
+                                    text = "✅ Import সম্পন্ন! ${p.businessFound} টি ব্যবসায়িক SMS ড্যাশবোর্ডে যোগ হয়েছে।",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF34D399)
+                                )
+                            } else {
+                                Text(
+                                    text = "যাচাই করা হয়েছে: ${p.processed} / ${p.totalFound} টি SMS (${p.businessFound} টি ব্যবসায়িক পাওয়া গেছে)",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF38BDF8)
+                                )
+                            }
+                        }
                     }
                 }
             }

@@ -44,7 +44,7 @@ do $$
 declare
   t text;
   tenant_scoped_tables text[] := array[
-    'workspaces', 'workspace_members', 'workspace_invites',
+    'workspace_members', 'workspace_invites',
     'ai_agents', 'ai_provider_keys', 'knowledge_items', 'ai_business_rules',
     'channels', 'contacts', 'conversations', 'messages', 'ai_activity_log',
     'connected_apps', 'tool_call_audit', 'pending_ai_actions', 'media_assets',
@@ -52,17 +52,22 @@ declare
   ];
 begin
   foreach t in array tenant_scoped_tables loop
-    execute format('alter table %I enable row level security', t);
-    execute format('alter table %I force row level security', t); -- applies even to the table owner role
-    execute format(
-      'create policy tenant_isolation on %I using (workspace_id = app_current_workspace_id()) with check (workspace_id = app_current_workspace_id())',
-      t
-    );
+    if to_regclass(format('public.%I', t)) is not null then
+      execute format('alter table %I enable row level security', t);
+      execute format('alter table %I force row level security', t); -- applies even to the table owner role
+      execute format('drop policy if exists tenant_isolation on %I', t);
+      execute format(
+        'create policy tenant_isolation on %I using (workspace_id = app_current_workspace_id()) with check (workspace_id = app_current_workspace_id())',
+        t
+      );
+    end if;
   end loop;
 end $$;
 
 -- `workspaces` itself has no `workspace_id` column (it IS the tenant) —
--- replace the generic policy above with one keyed on its own `id`.
+-- key its policy on its own `id`.
+alter table workspaces enable row level security;
+alter table workspaces force row level security;
 drop policy if exists tenant_isolation on workspaces;
 create policy tenant_isolation on workspaces
   using (id = app_current_workspace_id())
@@ -77,6 +82,7 @@ create policy tenant_isolation on workspaces
 -- Child tables reached via a tenant-scoped parent, not directly:
 alter table connected_app_permissions enable row level security;
 alter table connected_app_permissions force row level security;
+drop policy if exists tenant_isolation on connected_app_permissions;
 create policy tenant_isolation on connected_app_permissions
   using (connected_app_id in (
     select id from connected_apps where workspace_id = app_current_workspace_id()
@@ -87,6 +93,7 @@ create policy tenant_isolation on connected_app_permissions
 
 alter table universal_connector_tools enable row level security;
 alter table universal_connector_tools force row level security;
+drop policy if exists tenant_isolation on universal_connector_tools;
 create policy tenant_isolation on universal_connector_tools
   using (connected_app_id in (
     select id from connected_apps where workspace_id = app_current_workspace_id()

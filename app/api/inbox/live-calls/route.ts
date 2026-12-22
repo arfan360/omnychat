@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { aiCalls, aiCallMessages } from "@/db/schema.voice";
-import { eq, and, desc, asc, notInArray, isNull } from "drizzle-orm";
+import { eq, and, desc, asc, notInArray, isNull, like, or } from "drizzle-orm";
 import { z } from "zod";
 import { deriveCallPhase, isTerminalStatus, reclaimStaleTransfer } from "@/lib/voice/call-state";
 
@@ -226,12 +226,27 @@ export async function POST(req: NextRequest) {
       transcriptText: "প্রতিনিধি কলটি শেষ করেছেন।",
     });
 
+    // Clean up temporary raw base64 audio relay chunks to prevent DB bloat
+    await db
+      .delete(aiCallMessages)
+      .where(
+        and(
+          eq(aiCallMessages.callId, callId),
+          eq(aiCallMessages.workspaceId, workspaceId),
+          or(
+            like(aiCallMessages.transcriptText, "AUDIO_BASE64:%"),
+            like(aiCallMessages.transcriptText, "CUSTOMER_AUDIO_BASE64:%")
+          )
+        )
+      )
+      .catch(() => {});
+
     return NextResponse.json({ success: true, ended: true });
   }
 
   if (action === "decline") {
-    // Decline reverts to AI voice assistant so customer is not hung up on
-    await db
+    // Decline reverts to AI voice assistant only if the call is still unclaimed & transferring
+    const [reverted] = await db
       .update(aiCalls)
       .set({
         status: "active",
@@ -243,7 +258,12 @@ export async function POST(req: NextRequest) {
           eq(aiCalls.status, "transferring"),
           isNull(aiCalls.transferredTo)
         )
-      );
+      )
+      .returning({ id: aiCalls.id });
+
+    if (!reverted) {
+      return NextResponse.json({ declined: false, message: "কলটি ইতিমধ্যে রিসিভ বা শেষ হয়ে গেছে।" });
+    }
 
     await db.insert(aiCallMessages).values({
       callId,

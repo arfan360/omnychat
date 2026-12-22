@@ -2,6 +2,8 @@ import {
   pgTable,
   uuid,
   text,
+  boolean,
+  jsonb,
   timestamp,
   pgEnum,
   uniqueIndex,
@@ -72,8 +74,55 @@ export const workspaceInvites = pgTable("workspace_invites", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
 
+export const workspacePlatformPermissions = pgTable("workspace_platform_permissions", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  workspaceId: uuid("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  platformKey: text("platform_key").notNull(),
+  enabled: boolean("enabled").notNull().default(false),
+  grantedByEmail: text("granted_by_email"),
+  note: text("note"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  uniqueWorkspacePlatform: uniqueIndex("workspace_platform_permissions_unique_idx").on(table.workspaceId, table.platformKey),
+  workspaceIdx: index("workspace_platform_permissions_workspace_idx").on(table.workspaceId),
+}));
+
+export const platformPermissionRequests = pgTable("platform_permission_requests", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  workspaceId: uuid("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+  requestedByUserId: uuid("requested_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  requestedByEmail: text("requested_by_email").notNull(),
+  platformKey: text("platform_key").notNull(),
+  businessDetails: text("business_details"),
+  status: text("status").notNull().default("pending"), // pending | approved | rejected
+  adminNote: text("admin_note"),
+  decidedByEmail: text("decided_by_email"),
+  decidedAt: timestamp("decided_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  workspaceIdx: index("platform_perm_req_workspace_idx").on(table.workspaceId),
+  statusIdx: index("platform_perm_req_status_idx").on(table.status),
+}));
+
+export const superAdminAuditLogs = pgTable("super_admin_audit_logs", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  actorEmail: text("actor_email").notNull(),
+  action: text("action").notNull(),
+  targetWorkspaceId: uuid("target_workspace_id"),
+  targetWorkspaceName: text("target_workspace_name"),
+  summary: text("summary").notNull(),
+  meta: jsonb("meta").notNull().default({}),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  createdIdx: index("super_admin_audit_created_idx").on(table.createdAt),
+  workspaceIdx: index("super_admin_audit_workspace_idx").on(table.targetWorkspaceId),
+}));
+
 export const workspacesRelations = relations(workspaces, ({ many }) => ({
   members: many(workspaceMembers),
+  platformPermissions: many(workspacePlatformPermissions),
+  permissionRequests: many(platformPermissionRequests),
 }));
 
 export const workspaceMembersRelations = relations(workspaceMembers, ({ one }) => ({
