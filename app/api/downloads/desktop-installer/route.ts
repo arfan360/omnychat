@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
     'set "APP_DIR=%USERPROFILE%\\OmnichatCompanion"',
     'if not exist "%APP_DIR%" mkdir "%APP_DIR%"',
     'echo Downloading latest companion.mjs from Omnichat...',
-    `powershell -NoProfile -Command "Invoke-WebRequest -Uri '${serverUrl}/api/downloads/companion-script' -OutFile '%APP_DIR%\\companion.mjs' -UseBasicParsing"`,
+    `powershell -NoProfile -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${serverUrl}/downloads/companion.mjs' -OutFile '%APP_DIR%\\companion.mjs' -UseBasicParsing"`,
     "if errorlevel 1 (",
     "  echo [ERROR] Could not download companion.mjs. Check your internet connection.",
     "  pause",
