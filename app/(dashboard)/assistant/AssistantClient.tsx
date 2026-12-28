@@ -962,6 +962,12 @@ export function AssistantClient({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Link
+              href="/download"
+              className="rounded-xl border border-blue-500/35 bg-blue-50 dark:bg-blue-950/40 hover:bg-blue-100 px-3 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300 transition"
+            >
+              {isBn ? "⬇ অ্যাপ ডাউনলোড" : "⬇ Get App"}
+            </Link>
+            <Link
               href="/assistant/pair"
               className="rounded-xl border border-emerald-500/35 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 transition"
             >

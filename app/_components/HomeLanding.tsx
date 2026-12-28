@@ -594,6 +594,9 @@ export function HomeLanding({ isLoggedIn }: { isLoggedIn: boolean }) {
             <a href="#studios" className="hover:text-slate-900 dark:hover:text-white transition">
               {copy.navStudios}
             </a>
+            <Link href="/download" className="text-emerald-700 dark:text-emerald-400 font-semibold hover:opacity-80 transition">
+              {activeLocale === "bn" ? "অ্যাপ ডাউনলোড" : "Download App"}
+            </Link>
           </nav>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -1083,6 +1086,11 @@ export function HomeLanding({ isLoggedIn }: { isLoggedIn: boolean }) {
                   <a href="#studios" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition">
                     {copy.footerLinks.studios}
                   </a>
+                </li>
+                <li>
+                  <Link href="/download" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition font-medium">
+                    {activeLocale === "bn" ? "অ্যাপ ডাউনলোড (PC ও মোবাইল)" : "Download App (PC & Mobile)"}
+                  </Link>
                 </li>
                 {isLoggedIn ? (
                   <li>
