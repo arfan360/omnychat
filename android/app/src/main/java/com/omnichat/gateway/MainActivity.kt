@@ -65,8 +65,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
@@ -378,6 +381,10 @@ fun GatewayScreen(
     }
     var isImportingSms by remember { mutableStateOf(false) }
     var smsImportProgress by remember { mutableStateOf<SmsReader.ImportProgress?>(null) }
+    var autoEmail by remember { mutableStateOf("") }
+    var autoPassword by remember { mutableStateOf("") }
+    var autoPairingBusy by remember { mutableStateOf(false) }
+    var autoPairingStatus by remember { mutableStateOf<String?>(null) }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -521,6 +528,145 @@ fun GatewayScreen(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
+
+        // One-Click Auto-Connect Card (Zero-Token Login Pairing)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF064E3B)),
+            border = BorderStroke(1.dp, Color(0xFF10B981))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "⚡ ১-ক্লিক অটো-কানেক্ট (কোনো টোকেন লাগবে না)",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Text(
+                    text = "আপনার Server URL ও ইমেইল-পাসওয়ার্ড দিয়ে লগইন করলেই Device Token অটোমেটিক তৈরি ও সেভ হয়ে যাবে!",
+                    fontSize = 11.sp,
+                    color = Color(0xFFA7F3D0),
+                    lineHeight = 16.sp
+                )
+                OutlinedTextField(
+                    value = autoEmail,
+                    onValueChange = { autoEmail = it },
+                    placeholder = { Text("ইমেইল (যেমন: admin@gmail.com)", color = Color(0xFF94A3B8), fontSize = 12.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = autoPassword,
+                    onValueChange = { autoPassword = it },
+                    placeholder = { Text("পাসওয়ার্ড", color = Color(0xFF94A3B8), fontSize = 12.sp) },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (autoPairingStatus != null) {
+                    Text(
+                        text = autoPairingStatus!!,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (autoPairingStatus!!.startsWith("✅")) Color(0xFF6EE7B7) else Color(0xFFFCA5A5)
+                    )
+                }
+                Button(
+                    onClick = {
+                        val cleanUrl = serverUrl.trim().trimEnd('/').let {
+                            if (it.isNotBlank() && !it.startsWith("http")) "https://$it" else it
+                        }
+                        if (cleanUrl.isBlank() || autoEmail.isBlank() || autoPassword.isBlank()) {
+                            autoPairingStatus = "❌ Server URL, ইমেইল এবং পাসওয়ার্ড দিন।"
+                            return@Button
+                        }
+                        autoPairingBusy = true
+                        autoPairingStatus = null
+                        coroutineScope.launch {
+                            try {
+                                val outcome = withContext(Dispatchers.IO) {
+                                    val client = OkHttpClient.Builder()
+                                        .connectTimeout(10, TimeUnit.SECONDS)
+                                        .readTimeout(15, TimeUnit.SECONDS)
+                                        .build()
+                                    val jsonType = "application/json; charset=utf-8".toMediaType()
+                                    val loginBody = JSONObject().apply {
+                                        put("email", autoEmail.trim())
+                                        put("password", autoPassword)
+                                        put("clientType", "mobile")
+                                        put("deviceLabel", Build.MODEL ?: "Android Phone")
+                                    }.toString().toRequestBody(jsonType)
+
+                                    val loginReq = Request.Builder()
+                                        .url("$cleanUrl/api/auth/login")
+                                        .header("x-client-type", "mobile")
+                                        .post(loginBody)
+                                        .build()
+                                    val loginResp = client.newCall(loginReq).execute()
+                                    val loginText = loginResp.body?.string() ?: "{}"
+                                    if (!loginResp.isSuccessful) {
+                                        loginResp.close()
+                                        return@withContext Pair<Boolean, String>(false, "❌ লগইন ব্যর্থ (${loginResp.code})")
+                                    }
+                                    loginResp.close()
+                                    val accessToken = JSONObject(loginText).optString("accessToken", "")
+                                    if (accessToken.isBlank()) {
+                                        return@withContext Pair(false, "❌ অ্যাক্সেস টোকেন পাওয়া যায়নি।")
+                                    }
+
+                                    val pairBody = JSONObject().apply {
+                                        put("deviceName", Build.MODEL ?: "Android Phone")
+                                    }.toString().toRequestBody(jsonType)
+                                    val pairReq = Request.Builder()
+                                        .url("$cleanUrl/api/pairing/mobile-auto")
+                                        .header("Authorization", "Bearer $accessToken")
+                                        .post(pairBody)
+                                        .build()
+                                    val pairResp = client.newCall(pairReq).execute()
+                                    val pairText = pairResp.body?.string() ?: "{}"
+                                    if (!pairResp.isSuccessful) {
+                                        pairResp.close()
+                                        return@withContext Pair(false, "❌ অটো-পেয়ারিং ব্যর্থ (${pairResp.code})")
+                                    }
+                                    pairResp.close()
+                                    val newDeviceToken = JSONObject(pairText).optJSONObject("device")?.optString("deviceToken", "") ?: ""
+                                    if (newDeviceToken.isBlank()) {
+                                        return@withContext Pair(false, "❌ ডিভাইস টোকেন তৈরি হয়নি।")
+                                    }
+                                    Pair(true, newDeviceToken)
+                                }
+                                if (outcome.first) {
+                                    serverUrl = cleanUrl
+                                    deviceToken = outcome.second
+                                    autoPairingStatus = "✅ অটো-পেয়ারিং সফল! গেটওয়ে চালু হচ্ছে..."
+                                    onStartService(cleanUrl, outcome.second)
+                                } else {
+                                    autoPairingStatus = outcome.second
+                                }
+                            } catch (e: Exception) {
+                                autoPairingStatus = "❌ সংযোগ ত্রুটি: ${e.message}"
+                            } finally {
+                                autoPairingBusy = false
+                            }
+                        }
+                    },
+                    enabled = !autoPairingBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
+                ) {
+                    Text(
+                        text = if (autoPairingBusy) "কানেক্ট হচ্ছে..." else "⚡ লগইন ও অটো-কানেক্ট করুন",
+                        color = Color(0xFF022C22),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
 
         // Configuration Card
         Card(

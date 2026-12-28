@@ -105,3 +105,26 @@ export const taskApprovalAttempts = pgTable(
     wsIdx: index("task_approval_attempts_workspace_idx").on(table.workspaceId, table.createdAt),
   })
 );
+
+export const devicePairingSessions = pgTable(
+  "device_pairing_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    pairCode: text("pair_code").notNull(),
+    pollSecretHash: text("poll_secret_hash").notNull().unique(),
+    deviceType: text("device_type").notNull(),
+    deviceName: text("device_name").notNull(),
+    osPlatform: text("os_platform"),
+    workspaceId: uuid("workspace_id").references(() => workspaces.id, { onDelete: "cascade" }),
+    approvedByUserId: uuid("approved_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    issuedTokenEnc: text("issued_token_enc"),
+    status: text("status").notNull().default("pending"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    codeIdx: index("device_pairing_code_idx").on(table.pairCode, table.status),
+    expiresIdx: index("device_pairing_expires_idx").on(table.expiresAt),
+  })
+);

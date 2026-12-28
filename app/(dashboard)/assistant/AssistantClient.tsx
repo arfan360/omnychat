@@ -961,6 +961,12 @@ export function AssistantClient({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/assistant/pair"
+              className="rounded-xl border border-emerald-500/35 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 transition"
+            >
+              {isBn ? "🔗 ১-ক্লিক পেয়ার" : "🔗 Pair Device"}
+            </Link>
             <button
               type="button"
               onClick={() => void handleQueueDesktopTask("screenshot")}

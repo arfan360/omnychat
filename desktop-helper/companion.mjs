@@ -22,30 +22,124 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = path.join(__dirname, "config.json");
 
-function loadConfig() {
-  if (!fs.existsSync(CONFIG_PATH)) {
-    console.error("[ERROR] config.json পাওয়া যায়নি!");
-    console.error("config.example.json কপি করে config.json বানান এবং serverUrl ও desktopToken বসান।");
+function readRawConfig() {
+  if (!fs.existsSync(CONFIG_PATH)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function isPlaceholderToken(token) {
+  const t = String(token || "").trim();
+  return !t || t.includes("PASTE_YOUR") || !t.includes(".");
+}
+
+function saveConfig(partial) {
+  const existing = readRawConfig();
+  const next = { ...existing, ...partial };
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), "utf8");
+  return next;
+}
+
+/**
+ * One-Click Auto Pairing (Zero-Token UX — WhatsApp Web style):
+ * Starts a 5-minute pairing session, prints a 6-digit code, opens the browser
+ * at `/assistant/pair?code=XXX-XXX`, polls safely until approved, and saves
+ * `desktopToken` into `config.json` automatically (single-use!).
+ */
+async function runAutoPairing(baseServerUrl, deviceName) {
+  const serverUrl = String(baseServerUrl || "http://localhost:3000").replace(/\/+$/, "");
+  console.log("══════════════════════════════════════════════════");
+  console.log("  ১-ক্লিক অটো-পেয়ারিং শুরু হচ্ছে (কোনো টোকেন লাগবে না)");
+  console.log(`  Server: ${serverUrl}`);
+  console.log("══════════════════════════════════════════════════");
+
+  const startRes = await fetch(`${serverUrl}/api/pairing/start`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      deviceType: "desktop",
+      deviceName,
+      osPlatform: process.platform,
+    }),
+  });
+  const startData = await startRes.json().catch(() => ({}));
+  if (!startRes.ok || !startData.pairCode || !startData.pollSecret) {
+    console.error("[PAIR ERROR] সার্ভার থেকে পেয়ারিং কোড নেওয়া যায়নি:", startData.error || startRes.status);
     process.exit(1);
   }
-  const cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
-  if (!cfg.serverUrl || !cfg.desktopToken) {
-    console.error("[ERROR] config.json-এ serverUrl এবং desktopToken বাধ্যতামূলক।");
-    process.exit(1);
+
+  const pairUrl = `${serverUrl}${startData.verifyUrl || `/assistant/pair?code=${startData.pairCode}`}`;
+  console.log("");
+  console.log(`   👉 আপনার পেয়ারিং কোড:  [ ${startData.pairCode} ]`);
+  console.log(`   🌐 ব্রাউজারে খুলছে:     ${pairUrl}`);
+  console.log("   ⏳ অনুমোদনের অপেক্ষায়... (মেয়াদ: ৫ মিনিট)");
+  console.log("");
+
+  openUrlOnDemand(pairUrl);
+
+  const deadline = Date.now() + 5 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2500));
+    try {
+      const pollRes = await fetch(`${serverUrl}/api/pairing/poll`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pollSecret: startData.pollSecret }),
+      });
+      const pollData = await pollRes.json().catch(() => ({}));
+
+      if (pollData.status === "approved" && pollData.token) {
+        saveConfig({
+          serverUrl,
+          desktopToken: pollData.token,
+          deviceName,
+        });
+        console.log("✅ পেয়ারিং সফল! টোকেন অটোমেটিক config.json-এ সেভ হয়েছে। আর কখনো কোড চাইবে না!");
+        return pollData.token;
+      }
+      if (pollData.status === "denied") {
+        console.error("🚫 ব্রাউজার থেকে পেয়ারিং বাতিল করা হয়েছে।");
+        process.exit(1);
+      }
+      if (pollData.status === "expired" || pollRes.status === 410) {
+        console.error("⌛ কোডের মেয়াদ (৫ মিনিট) শেষ হয়েছে। আবার start-companion.bat রান করুন।");
+        process.exit(1);
+      }
+    } catch {
+      // Transient hiccup — keep waiting until deadline
+    }
   }
+
+  console.error("⌛ ৫ মিনিটে কোনো অনুমোদন পাওয়া যায়নি। আবার চেষ্টা করুন।");
+  process.exit(1);
+}
+
+async function loadOrPairConfig() {
+  const raw = readRawConfig();
+  const serverUrl = String(raw.serverUrl || process.env.OMNICHAT_SERVER_URL || "http://localhost:3000").replace(/\/+$/, "");
+  const deviceName = String(raw.deviceName || os.hostname() || "Windows PC").slice(0, 80);
+
+  let desktopToken = String(raw.desktopToken || "").trim();
+  if (isPlaceholderToken(desktopToken)) {
+    desktopToken = await runAutoPairing(serverUrl, deviceName);
+  }
+
   return {
-    serverUrl: String(cfg.serverUrl).replace(/\/+$/, ""),
-    desktopToken: String(cfg.desktopToken).trim(),
-    deviceName: String(cfg.deviceName || os.hostname() || "Windows PC").slice(0, 80),
-    jpegQuality: Math.max(40, Math.min(80, Number(cfg.jpegQuality || 65))),
+    serverUrl,
+    desktopToken,
+    deviceName,
+    jpegQuality: Math.max(40, Math.min(80, Number(raw.jpegQuality || 65))),
     maxWidth: 1280,
     maxHeight: 720,
-    heartbeatSeconds: Math.max(20, Number(cfg.heartbeatSeconds || 30)),
-    enableHotkey: cfg.enableHotkey !== false,
+    heartbeatSeconds: Math.max(20, Number(raw.heartbeatSeconds || 30)),
+    enableHotkey: raw.enableHotkey !== false,
   };
 }
 
-const cfg = loadConfig();
+const cfg = await loadOrPairConfig();
 
 const state = {
   audioMode: "local", // "local" | "call"
