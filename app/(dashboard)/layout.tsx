@@ -75,7 +75,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
     <div className="min-h-screen bg-neutral-50 dark:bg-neutral-950 md:flex">
       <DesktopSidebar />
 
-      <div className="flex-1 flex flex-col min-h-screen">
+      <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         <MobileHeader />
         <main className="flex-1 pb-20 md:pb-0">{children}</main>
         <MobileBottomNav />

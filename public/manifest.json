@@ -1,16 +1,52 @@
 {
-  "name": "Omnichat — AI Business & Creator OS",
+  "name": "Omnichat — AI Business & Agent Companion",
   "short_name": "Omnichat",
-  "description": "All-in-one Omnichannel AI Inbox, Multi-Agent Supervisor, Fraud Checker & OMS SaaS",
-  "start_url": "/dashboard",
+  "description": "All-in-one Omnichannel AI Inbox, Hierarchical Multi-Agent Assistant, Dual-Mode Voice & OMS Companion",
+  "id": "/",
+  "start_url": "/assistant",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#2563eb",
+  "orientation": "portrait-primary",
+  "background_color": "#09090b",
+  "theme_color": "#059669",
+  "categories": ["business", "productivity", "utilities"],
   "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
     {
       "src": "/favicon.ico",
       "sizes": "64x64 32x32 24x24 16x16",
       "type": "image/x-icon"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "AI Assistant",
+      "short_name": "Assistant",
+      "url": "/assistant",
+      "description": "Open voice & multi-agent command center"
+    },
+    {
+      "name": "Dashboard",
+      "short_name": "Dashboard",
+      "url": "/dashboard",
+      "description": "Open business dashboard"
+    },
+    {
+      "name": "Inbox",
+      "short_name": "Inbox",
+      "url": "/inbox",
+      "description": "Open unified customer inbox"
+    },
+    {
+      "name": "Voice Calls",
+      "short_name": "Voice",
+      "url": "/voice",
+      "description": "Open voice calling & Android gateway"
     }
   ]
 }

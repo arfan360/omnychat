@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromCookieHeader, SESSION_COOKIE_NAME } from "@/lib/auth/session";
-import { isSuperAdminDomain } from "@/lib/auth/super-admin";
+import { isDedicatedSuperAdminDomain, isSuperAdminDomain } from "@/lib/auth/super-admin";
 
 /**
  * Early, coarse redirect for unauthenticated dashboard access and domain separation.
@@ -10,7 +10,8 @@ export async function proxy(request: NextRequest) {
   const isSuperDomain = isSuperAdminDomain(host);
 
   // 1. If visiting the dedicated Super Admin domain at root, redirect directly to /admin
-  if (isSuperDomain && request.nextUrl.pathname === "/") {
+  //    (never hijack localhost root in dev so developers can preview the home page).
+  if (isDedicatedSuperAdminDomain(host) && request.nextUrl.pathname === "/") {
     const adminUrl = request.nextUrl.clone();
     adminUrl.pathname = "/admin";
     return NextResponse.redirect(adminUrl);
@@ -24,7 +25,7 @@ export async function proxy(request: NextRequest) {
   }
 
   const isDashboardRoute = [
-    "/dashboard", "/inbox", "/agents", "/voice", "/phone-numbers", "/channels",
+    "/dashboard", "/assistant", "/inbox", "/agents", "/voice", "/phone-numbers", "/channels",
     "/connected-apps", "/knowledge", "/analytics", "/approvals", "/activity", "/settings", "/broadcast", "/admin",
   ].some((p) => request.nextUrl.pathname.startsWith(p));
 

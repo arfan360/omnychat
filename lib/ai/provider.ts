@@ -10,6 +10,7 @@ import { aiProviderKeys } from "@/db/schema.ai";
 import { notifications } from "@/db/schema.v4";
 import { and, eq } from "drizzle-orm";
 import { decryptSecret } from "@/lib/security/encryption";
+import { consumeAdminApiQuotaAtomic } from "@/lib/ai/admin-api-access";
 import { z } from "zod";
 
 export type AiProviderName =
@@ -438,6 +439,26 @@ export async function completeForWorkspace(
 
   let allKeys = await getWorkspaceProviderKeys(workspaceId);
   if (allKeys.length === 0) {
+    // Immediate-effect DB check (ZERO cache): never silently spend the Admin's system key
+    // unless `workspaces.allow_admin_api = true` AND daily quota allows it.
+    const quota = await consumeAdminApiQuotaAtomic(workspaceId);
+    if (!quota.allowed) {
+      if (quota.reason === "ADMIN_API_DISABLED") {
+        throw new Error(
+          `ADMIN_API_DISABLED: No personal AI API key configured for workspace ${workspaceId} and allowAdminApi is OFF.`
+        );
+      }
+      if (quota.reason === "DAILY_QUOTA_EXCEEDED") {
+        throw new Error(
+          `DAILY_QUOTA_EXCEEDED: Admin API daily quota reached (${quota.usedToday}/${quota.dailyQuota}). Add your own API key under Settings → AI Provider.`
+        );
+      }
+      throw new Error(
+        `Workspace ${workspaceId} has no active AI provider key configured. ` +
+          `Add one under Settings → AI Provider before enabling AI replies.`
+      );
+    }
+
     const envKeys: WorkspaceKeyRecord[] = [];
     const systemGeminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     const systemOpenAiKey = process.env.OPENAI_API_KEY;

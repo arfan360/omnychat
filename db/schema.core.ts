@@ -3,11 +3,14 @@ import {
   uuid,
   text,
   boolean,
+  integer,
+  date,
   jsonb,
   timestamp,
   pgEnum,
   uniqueIndex,
   index,
+  primaryKey,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
 import { users } from "./schema.auth";
@@ -44,11 +47,32 @@ export const workspaces = pgTable("workspaces", {
   plan: text("plan").notNull().default("free"),
   status: text("status").notNull().default("active"),
   defaultLocale: text("default_locale").notNull().default("bn"), // 'bn' | 'en'
+  allowAdminApi: boolean("allow_admin_api").notNull().default(false),
+  dailyAiQuota: integer("daily_ai_quota").notNull().default(50),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   slugIdx: uniqueIndex("workspaces_slug_idx").on(table.slug),
 }));
+
+/**
+ * Atomic per-workspace daily usage counter for Admin-shared system API calls.
+ * Always queried live from Postgres (never cached) so quota and toggles apply immediately.
+ */
+export const adminApiDailyUsage = pgTable(
+  "admin_api_daily_usage",
+  {
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    usageDate: date("usage_date").notNull().defaultNow(),
+    requestCount: integer("request_count").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.workspaceId, table.usageDate] }),
+  })
+);
 
 export const workspaceMembers = pgTable("workspace_members", {
   id: uuid("id").defaultRandom().primaryKey(),

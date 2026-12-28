@@ -115,12 +115,94 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = Color(0xFF0F172A)
                 ) {
-                    GatewayScreen(
-                        onStartService = { url, token -> startGatewayService(url, token) },
-                        onStopService = { stopGatewayService() },
-                        onSetDefaultDialer = { requestDefaultDialerRole() },
-                        checkIsDefaultDialer = { isDefaultDialer() }
-                    )
+                    val prefs = remember { getSharedPreferences("omnichat_prefs", Context.MODE_PRIVATE) }
+                    val savedUrl = remember { prefs.getString("server_url", "") ?: "" }
+                    var activeTab by remember { mutableStateOf(if (savedUrl.isNotBlank()) "app" else "gateway") }
+                    var currentServerUrl by remember { mutableStateOf(savedUrl) }
+
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Top Hybrid App Tab Switcher (Full Web UI vs Native SIM Gateway)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF020617))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        currentServerUrl = prefs.getString("server_url", "") ?: ""
+                                        activeTab = "app"
+                                    },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (activeTab == "app") Color(0xFF059669) else Color(0xFF1E293B)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Omnichat অ্যাপ",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { activeTab = "gateway" },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (activeTab == "gateway") Color(0xFF2563EB) else Color(0xFF1E293B)
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "SIM গেটওয়ে ও সেটআপ",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            if (activeTab == "app") {
+                                OmnichatHybridScreen(
+                                    serverUrl = currentServerUrl,
+                                    onOpenGatewaySettings = { activeTab = "gateway" },
+                                    onStartGateway = { url, token -> runOnUiThread { startGatewayService(url, token) } },
+                                    onStopGateway = { runOnUiThread { stopGatewayService() } },
+                                    onKillSwitch = {
+                                        runOnUiThread {
+                                            stopGatewayService()
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "🛑 Kill Switch সক্রিয়: গেটওয়ে বন্ধ করা হয়েছে!",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                )
+                            } else {
+                                GatewayScreen(
+                                    onStartService = { url, token ->
+                                        currentServerUrl = url.sanitizeUrl()
+                                        startGatewayService(url, token)
+                                    },
+                                    onStopService = { stopGatewayService() },
+                                    onSetDefaultDialer = { requestDefaultDialerRole() },
+                                    checkIsDefaultDialer = { isDefaultDialer() }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

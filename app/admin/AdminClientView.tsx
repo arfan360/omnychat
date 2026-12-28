@@ -6,6 +6,7 @@ import AdminBillingPanel from "./AdminBillingPanel";
 import AdminMeteringPanel from "./AdminMeteringPanel";
 import AdminPlansPanel from "./AdminPlansPanel";
 import AdminNoticesPanel from "./AdminNoticesPanel";
+import AdminAiAccessPanel from "./AdminAiAccessPanel";
 
 interface PlatformMeta {
   key: string;
@@ -160,6 +161,7 @@ type MainTab =
   | "overview"
   | "payments"
   | "metering"
+  | "ai_access"
   | "plans"
   | "notices"
   | "stores"
@@ -614,6 +616,7 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
                 badgeColor: "bg-emerald-500",
               },
               { id: "metering", icon: "🎟️", label: "টোকেন, রেট ও নম্বর" },
+              { id: "ai_access", icon: "🔑", label: "AI API অ্যাক্সেস" },
               { id: "plans", icon: "📦", label: "প্ল্যান ও প্রাইসিং" },
               { id: "notices", icon: "📣", label: "নোটিস ও ফিচার রিকোয়েস্ট" },
               {
@@ -687,6 +690,16 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
 
           {/* TAB: TOKEN QUOTA, RATES & PAYMENT ACCOUNTS */}
           {activeTab === "metering" && <AdminMeteringPanel />}
+
+          {/* TAB: DUAL AI API ACCESS CONTROL (BYOK + allowAdminApi) */}
+          {activeTab === "ai_access" && (
+            <AdminAiAccessPanel
+              onToast={(type, text) => {
+                setToast({ type, text });
+                window.setTimeout(() => setToast(null), 4000);
+              }}
+            />
+          )}
 
           {/* TAB: DYNAMIC PLANS & PRICING */}
           {activeTab === "plans" && <AdminPlansPanel />}

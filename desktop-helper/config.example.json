@@ -1,12 +1,14 @@
 {
   "serverUrl": "http://localhost:3000",
-  "desktopToken": "PASTE_TOKEN_FROM_COMMAND_AGENT_VIDEO_TAB",
-  "watchFolders": [
-    "C:\\Users\\YourName\\Videos\\AutoUpload"
-  ],
-  "platforms": ["facebook", "youtube", "tiktok"],
+  "desktopToken": "PASTE_YOUR_WORKSPACE_DESKTOP_TOKEN_FROM_COMMAND_AGENT",
+  "deviceName": "My Windows PC",
+  "jpegQuality": 65,
+  "heartbeatSeconds": 30,
+  "enableHotkey": true,
+  "watchFolders": ["C:\\Users\\YourName\\Videos\\OmnichatUpload"],
+  "platforms": ["facebook", "youtube"],
   "privacy": "private",
   "whatsappRecipient": "",
   "pollIntervalSeconds": 10,
-  "autoPublish": true
+  "autoPublish": false
 }

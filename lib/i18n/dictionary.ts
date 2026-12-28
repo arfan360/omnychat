@@ -22,6 +22,7 @@ export type Locale = "en" | "bn";
 export const dictionaries = {
   en: {
     nav_dashboard: "Dashboard",
+    nav_assistant: "AI Assistant",
     nav_automatic: "Automatic",
     nav_command_agent: "Command Agent",
     nav_inbox: "Inbox",
@@ -77,6 +78,7 @@ export const dictionaries = {
   },
   bn: {
     nav_dashboard: "ড্যাশবোর্ড",
+    nav_assistant: "AI সহকারী",
     nav_automatic: "অটোমেটিক",
     nav_command_agent: "কমান্ড এজেন্ট",
     nav_inbox: "ইনবক্স",

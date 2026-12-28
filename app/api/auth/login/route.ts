@@ -3,11 +3,16 @@ import { db } from "@/db";
 import { users } from "@/db/schema.auth";
 import { eq } from "drizzle-orm";
 import { verifyPassword } from "@/lib/auth/password";
-import { createSession } from "@/lib/auth/session";
+import { createSession, issueTokenPair } from "@/lib/auth/session";
 import { isSuperAdminEmail } from "@/lib/auth/super-admin";
 import { z } from "zod";
 
-const LoginSchema = z.object({ email: z.string().email(), password: z.string().min(1) });
+const LoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+  clientType: z.enum(["web", "mobile", "desktop"]).optional(),
+  deviceLabel: z.string().max(80).optional(),
+});
 
 export async function POST(request: NextRequest) {
   try {
@@ -30,7 +35,7 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: "Invalid input" }, { status: 400 });
     }
-    const { password } = parsed.data;
+    const { password, clientType, deviceLabel } = parsed.data;
     const email = parsed.data.email.toLowerCase().trim();
 
     const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
@@ -43,8 +48,31 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
     }
 
+    // Web/PWA always receives HttpOnly session cookie
     await createSession({ userId: user.id, email: user.email });
     const isSuper = isSuperAdminEmail(user.email);
+
+    // Native mobile/desktop clients explicitly request short-lived Bearer + revocable Refresh tokens
+    const headerClient = request.headers.get("x-client-type")?.toLowerCase();
+    const wantsBearerTokens =
+      clientType === "mobile" ||
+      clientType === "desktop" ||
+      headerClient === "mobile" ||
+      headerClient === "desktop";
+
+    if (wantsBearerTokens) {
+      const tokens = await issueTokenPair(
+        { userId: user.id, email: user.email },
+        deviceLabel ?? (clientType || headerClient || "mobile")
+      );
+      return NextResponse.json({
+        ok: true,
+        redirectTo: isSuper ? "/admin" : "/dashboard",
+        user: { id: user.id, email: user.email, isSuperAdmin: isSuper },
+        ...tokens,
+      });
+    }
+
     return NextResponse.json({
       ok: true,
       redirectTo: isSuper ? "/admin" : "/dashboard",
@@ -54,4 +82,3 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "An error occurred during sign in. Please try again." }, { status: 500 });
   }
 }
-

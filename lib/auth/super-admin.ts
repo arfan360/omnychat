@@ -18,16 +18,27 @@ export function isSuperAdminEmail(email?: string | null): boolean {
 }
 
 /**
+ * Matches ONLY the configured dedicated Super Admin domain (or its valid subdomains),
+ * never local development hosts. Used so `/` can render the public home page on localhost
+ * while still redirecting the dedicated Super Admin domain root to `/admin`.
+ */
+export function isDedicatedSuperAdminDomain(host?: string | null): boolean {
+  if (!host) return false;
+  const cleanHost = host.toLowerCase().split(":")[0].trim();
+  const configuredDomain = (process.env.SUPER_ADMIN_DOMAIN || "superadmin.com").toLowerCase().trim();
+  return cleanHost === configuredDomain || cleanHost.endsWith(`.${configuredDomain}`);
+}
+
+/**
  * Checks if the request comes from the designated Super Admin domain (e.g. superadmin.com).
  * In development, localhost is permitted for testing unless strictly in production.
  */
 export function isSuperAdminDomain(host?: string | null): boolean {
   if (!host) return false;
   const cleanHost = host.toLowerCase().split(":")[0].trim();
-  const configuredDomain = (process.env.SUPER_ADMIN_DOMAIN || "superadmin.com").toLowerCase().trim();
 
   // Exact match to configured domain or valid subdomain of it (never match attacker domains like superadmin.evil.com)
-  if (cleanHost === configuredDomain || cleanHost.endsWith(`.${configuredDomain}`)) {
+  if (isDedicatedSuperAdminDomain(host)) {
     return true;
   }
 

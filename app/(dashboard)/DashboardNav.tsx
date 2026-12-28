@@ -74,6 +74,7 @@ const NAV_GROUPS: Array<{
     titleEn: "Workspace",
     items: [
       { href: "/dashboard", labelKey: "nav_dashboard", icon: "home" },
+      { href: "/assistant", labelKey: "nav_assistant", icon: "voice" },
       { href: "/automatic", labelKey: "nav_automatic", icon: "flow" },
       { href: "/command-agent", labelKey: "nav_command_agent", icon: "terminal" },
       { href: "/inbox", labelKey: "nav_inbox", icon: "inbox" },
@@ -161,7 +162,7 @@ export function DesktopSidebar() {
 
   return (
     <aside
-      className={`hidden md:flex md:flex-col border-r border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 py-5 space-y-4 shrink-0 transition-all duration-200 ${
+      className={`hidden md:flex md:flex-col md:sticky md:top-0 md:h-screen border-r border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 py-5 space-y-4 shrink-0 transition-all duration-200 ${
         collapsed ? "md:w-[68px] px-2" : "md:w-64 px-3.5"
       }`}
     >
@@ -326,10 +327,10 @@ export function MobileBottomNav() {
       )}
 
       {moreOpen && (
-        <div className="md:hidden fixed bottom-[calc(3.75rem+env(safe-area-inset-bottom))] inset-x-0 z-50 bg-white dark:bg-neutral-900 border-t border-slate-200 dark:border-neutral-800 rounded-t-2xl shadow-xl px-4 py-3">
-          <div className="w-10 h-1 bg-slate-200 dark:bg-neutral-700 rounded-full mx-auto mb-3" />
-          <p className="text-[11px] font-semibold text-slate-400 dark:text-neutral-500 mb-2 px-1">আরও পেজ</p>
-          <div className="grid grid-cols-3 gap-1.5">
+        <div className="md:hidden fixed bottom-[calc(3.75rem+env(safe-area-inset-bottom))] inset-x-0 z-50 bg-white dark:bg-neutral-900 border-t border-slate-200 dark:border-neutral-800 rounded-t-2xl shadow-xl px-4 py-3 max-h-[70dvh] flex flex-col">
+          <div className="w-10 h-1 bg-slate-200 dark:bg-neutral-700 rounded-full mx-auto mb-3 shrink-0" />
+          <p className="text-[11px] font-semibold text-slate-400 dark:text-neutral-500 mb-2 px-1 shrink-0">আরও পেজ</p>
+          <div className="grid grid-cols-3 gap-1.5 overflow-y-auto overscroll-contain pb-2">
             {MOBILE_MORE.map((item) => {
               const active = pathname?.startsWith(item.href);
               return (

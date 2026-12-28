@@ -10,7 +10,7 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-inter), var(--font-bengali), "Nirmala UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-jakarta), var(--font-bengali), "Nirmala UI", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -28,8 +28,17 @@ html {
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-inter), var(--font-bengali), "Nirmala UI", "Segoe UI", system-ui, -apple-system, sans-serif;
-  line-height: 1.55;
+  font-family: var(--font-jakarta), var(--font-bengali), "Nirmala UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+  line-height: 1.6;
+}
+
+/* Soft dotted backdrop for landing hero */
+.hero-dot-grid {
+  background-image: radial-gradient(rgba(15, 23, 42, 0.11) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.dark .hero-dot-grid {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
 }
 
 /* Crisp focus visibility for keyboard accessibility */
