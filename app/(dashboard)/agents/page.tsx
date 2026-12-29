@@ -1,7 +1,7 @@
 import { getSession } from "@/lib/auth/session";
 import { db } from "@/db";
 import { aiAgents, aiProviderKeys } from "@/db/schema.ai";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 
@@ -58,8 +58,12 @@ export default async function AgentsPage() {
     agents = await db.select().from(aiAgents).where(eq(aiAgents.workspaceId, workspaceId));
   }
 
-  const hasProviderKey =
-    (await db.select({ id: aiProviderKeys.id }).from(aiProviderKeys).where(eq(aiProviderKeys.workspaceId, workspaceId)).limit(1)).length > 0;
+  const activeKeys = await db
+    .select({ id: aiProviderKeys.id })
+    .from(aiProviderKeys)
+    .where(and(eq(aiProviderKeys.workspaceId, workspaceId), eq(aiProviderKeys.isActive, true)));
+  const activeKeyCount = activeKeys.length;
+  const hasProviderKey = activeKeyCount > 0;
 
   return (
     <div className="p-4 md:p-8 max-w-3xl mx-auto space-y-6">
@@ -71,25 +75,40 @@ export default async function AgentsPage() {
       </div>
 
       {!hasProviderKey && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50 dark:bg-amber-950/30 px-4 py-3">
-          <p className="text-sm font-medium text-amber-800 dark:text-amber-300 flex items-center gap-2">
-            <span>⚠️</span> AI Provider Key সেট করা নেই
-          </p>
-          <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
-            এজেন্ট রিপ্লাই দেওয়া শুরু করতে পারবে না যতক্ষণ না আপনি Settings-এ AI Key যোগ করবেন।{" "}
-            <Link href="/settings" className="underline font-medium">Settings → AI Provider যান</Link>
-          </p>
+        <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-amber-800 dark:text-amber-300 flex items-center gap-2">
+              <span>⚠️</span> AI Provider Key সেট করা নেই
+            </p>
+            <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
+              এজেন্টের জন্য মাত্র ১টি API Key যোগ করলেই সব চ্যানেল ও ভয়েস কলে কাজ করবে (একাধিক দিলে অটো-ফেলওভার সুবিধা পাবেন)।
+            </p>
+          </div>
+          <Link
+            href="/settings"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 shrink-0 transition"
+          >
+            <span>🔑 API Key যোগ করুন →</span>
+          </Link>
         </div>
       )}
 
       {hasProviderKey && (
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3">
-          <p className="text-sm font-medium text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-            <span>✅</span> AI এজেন্ট সক্রিয় ও প্রস্তুত
-          </p>
-          <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-1">
-            গ্রাহক যোগাযোগ করলে AI এজেন্ট স্বয়ংক্রিয়ভাবে সকল চ্যানেলে এবং লাইভ ভয়েস কলে ২৪/৭ উত্তর দেবে।
-          </p>
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-medium text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+              <span>✅</span> AI এজেন্ট সক্রিয় ও প্রস্তুত ({activeKeyCount}টি চালু API Key)
+            </p>
+            <p className="text-xs text-emerald-700 dark:text-emerald-400 mt-1">
+              ১টি কী দিয়েই সব চ্যানেলে রিপ্লাই চলবে; ব্যাকআপ বা অটো-ফেলওভারের জন্য চাইলে আরও কী যোগ করতে পারেন।
+            </p>
+          </div>
+          <Link
+            href="/settings"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-900 hover:bg-emerald-100/60 dark:hover:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-semibold px-3.5 py-2 shrink-0 transition"
+          >
+            <span>🔑 API Key ম্যানেজ / যোগ করুন →</span>
+          </Link>
         </div>
       )}
 

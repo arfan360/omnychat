@@ -12,6 +12,16 @@ const CommandSchema = z.object({
   command: z.string().trim().min(1).max(2000),
   mode: z.enum(["local", "call"]).default("local"),
   locale: z.enum(["bn", "en"]).default("bn"),
+  voiceReply: z.boolean().optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string().trim().min(1).max(2000),
+      })
+    )
+    .max(12)
+    .optional(),
 });
 
 /**
@@ -42,7 +52,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "INVALID_INPUT", details: parsed.error.flatten() }, { status: 400 });
   }
 
-  const { command, mode, locale } = parsed.data;
+  const { command, mode, locale, voiceReply, history = [] } = parsed.data;
   const plan = planDelegations(command, locale);
 
   // Run lightweight Phase 2 sub-agent tools in parallel (zero extra AI key needed!)
@@ -123,17 +133,25 @@ export async function POST(request: NextRequest) {
       plan.delegations,
       plan.requiresApproval
     );
-    const systemPrompt =
-      toolContextBlocks.length > 0
-        ? `${basePrompt}\n\n${toolContextBlocks.join("\n\n")}`
-        : basePrompt;
+    const voiceHint = voiceReply
+      ? locale === "bn"
+        ? "ব্যবহারকারী এখন আপনার উত্তর ভয়েসে শুনছেন। তাই উত্তরটি সংক্ষিপ্ত, স্বাভাবিক, বাংলায় ও সরাসরি কাজের মতো করে দিন (অতিরিক্ত মার্কডাউন বা দীর্ঘ তালিকা এড়িয়ে চলুন)।"
+        : "The user is listening via voice. Keep your reply concise, natural, and conversational without heavy markdown."
+      : "";
+    const systemPromptParts = [basePrompt, voiceHint, ...toolContextBlocks].filter(Boolean);
+    const systemPrompt = systemPromptParts.join("\n\n");
+
+    const conversationHistory = [
+      ...history.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+      { role: "user" as const, content: command },
+    ];
 
     // `completeForWorkspace()` uses BYOK first, else performs an atomic zero-cache DB quota increment
     const completion = await completeForWorkspace(workspaceId, {
       systemPrompt,
-      history: [{ role: "user", content: command }],
+      history: conversationHistory,
       taskComplexity: plan.complexity,
-      maxTokens: 750,
+      maxTokens: voiceReply ? 450 : 750,
       timeoutMs: 25000,
     });
 

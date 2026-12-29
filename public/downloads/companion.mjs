@@ -144,10 +144,61 @@ const cfg = await loadOrPairConfig();
 const state = {
   audioMode: "local", // "local" | "call"
   micMuted: false,
+  voiceReply: rawVoiceReplyDefault(),
   killSwitchActive: false,
   runningTaskId: null,
   streamAbort: null,
 };
+
+function rawVoiceReplyDefault() {
+  return readRawConfig().voiceReply !== false;
+}
+
+const SAFE_WINDOWS_APPS = {
+  notepad: "notepad.exe",
+  calc: "calc.exe",
+  chrome: "chrome.exe",
+  edge: "msedge.exe",
+  explorer: "explorer.exe",
+};
+
+function launchSafeApp(appKey) {
+  const key = String(appKey || "").toLowerCase().trim();
+  const exe = SAFE_WINDOWS_APPS[key];
+  if (!exe) return false;
+  if (process.platform === "win32") {
+    exec(`start "" "${exe}"`);
+    return true;
+  }
+  return false;
+}
+
+function adjustWindowsVolume(action) {
+  if (process.platform !== "win32") return false;
+  const charMap = {
+    up: "[char]175",
+    down: "[char]174",
+    mute: "[char]173",
+  };
+  const keyExpr = charMap[action];
+  if (!keyExpr) return false;
+  const repeat = action === "mute" ? 1 : 4;
+  const ps = `$w = New-Object -ComObject WScript.Shell; 1..${repeat} | ForEach-Object { $w.SendKeys(${keyExpr}) }`;
+  exec(`powershell -NoProfile -NonInteractive -Command "${ps}"`);
+  return true;
+}
+
+function speakOnWindows(text) {
+  if (!state.voiceReply || process.platform !== "win32") return;
+  const clean = String(text || "").replace(/["'`$]/g, " ").trim().slice(0, 220);
+  if (!clean) return;
+  const ps = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak('${clean.replace(/'/g, "''")}')`;
+  const encoded = Buffer.from(ps, "utf16le").toString("base64");
+  spawn("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
+    stdio: "ignore",
+    detached: false,
+  });
+}
 
 function apiHeaders(extra = {}) {
   return {
@@ -338,7 +389,38 @@ async function handleIncomingTask(task) {
       return;
     }
 
-    const urlMatch = String(task.command || "").match(/https?:\/\/\S+/i);
+    const rawCmd = String(task.command || "").trim();
+    if (rawCmd.startsWith("open_app:")) {
+      const appKey = rawCmd.slice("open_app:".length).trim();
+      if (launchSafeApp(appKey)) {
+        await patchTask(task.id, {
+          action: "complete",
+          resultSummary: `Launched safe app: ${appKey}`,
+        });
+        console.log(`[TASK DONE] অ্যাপ খোলা হয়েছে: ${appKey}`);
+        speakOnWindows(`Opened ${appKey}`);
+        return;
+      }
+      await patchTask(task.id, {
+        action: "fail",
+        errorMessage: `App '${appKey}' is not in the safe allowlist.`,
+      });
+      return;
+    }
+
+    if (rawCmd.startsWith("volume:")) {
+      const volAction = rawCmd.slice("volume:".length).trim();
+      if (adjustWindowsVolume(volAction)) {
+        await patchTask(task.id, {
+          action: "complete",
+          resultSummary: `Adjusted Windows volume: ${volAction}`,
+        });
+        console.log(`[TASK DONE] ভলিউম পরিবর্তন হয়েছে: ${volAction}`);
+        return;
+      }
+    }
+
+    const urlMatch = rawCmd.match(/https?:\/\/\S+/i);
     if (task.taskType === "open_url" || (task.taskType === "browser_task" && urlMatch)) {
       if (urlMatch && openUrlOnDemand(urlMatch[0])) {
         await patchTask(task.id, {
@@ -346,6 +428,7 @@ async function handleIncomingTask(task) {
           resultSummary: `On-demand browser opened: ${urlMatch[0]}`,
         });
         console.log(`[TASK DONE] ব্রাউজারে খোলা হয়েছে: ${urlMatch[0]}`);
+        speakOnWindows("Opened the website in your browser");
         return;
       }
     }
@@ -353,7 +436,7 @@ async function handleIncomingTask(task) {
     // Other high-level desktop actions await explicit Phase 4 Vision/UI loop
     await patchTask(task.id, {
       action: "complete",
-      resultSummary: `Desktop Companion v2 received command safely (mode=${state.audioMode}, micMuted=${state.micMuted}). On-demand Playwright/UI loop runs in Phase 4.`,
+      resultSummary: `Desktop Companion received command (mode=${state.audioMode}, micMuted=${state.micMuted}, voiceReply=${state.voiceReply}). Supported direct actions: screenshot, open URL, open_app:notepad|calc|chrome|edge|explorer, volume:up|down|mute.`,
     });
     console.log("[TASK ACK] কমান্ড গ্রহণ ও লগ করা হয়েছে।");
   } catch (err) {
@@ -525,6 +608,23 @@ rl.on("line", async (line) => {
     case "local":
       setAudioMode("local");
       break;
+    case "mute":
+      state.voiceReply = false;
+      console.log("[SILENT MODE] ভয়েস উত্তর বন্ধ — শুধু কাজ করবে।");
+      break;
+    case "unmute":
+      state.voiceReply = true;
+      console.log("[VOICE REPLY] ভয়েস উত্তর চালু।");
+      speakOnWindows("Voice replies enabled");
+      break;
+    case "app":
+      if (launchSafeApp(arg)) console.log("[LAUNCHED]", arg);
+      else console.log("অনুমোদিত অ্যাপ: app notepad | calc | chrome | edge | explorer");
+      break;
+    case "vol":
+      if (adjustWindowsVolume(arg)) console.log("[VOLUME]", arg);
+      else console.log("ব্যবহার: vol up | down | mute");
+      break;
     case "stop":
     case "kill":
       await triggerKillSwitch("terminal_stop");
@@ -545,7 +645,7 @@ rl.on("line", async (line) => {
       process.exit(0);
       break;
     default:
-      console.log("কমান্ড: status | shot | local | call | stop | resume | open <url> | quit");
+      console.log("কমান্ড: status | shot | local | call | mute | unmute | app <name> | vol <up|down|mute> | stop | resume | open <url> | quit");
   }
 });
 

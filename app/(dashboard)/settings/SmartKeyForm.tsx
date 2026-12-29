@@ -87,7 +87,7 @@ interface SmartKeyFormProps {
   hasExistingKey: boolean;
 }
 
-export function SmartKeyForm({ saveProviderKey, hasExistingKey }: SmartKeyFormProps) {
+export function SmartKeyForm({ saveProviderKey, providerRegistry, hasExistingKey }: SmartKeyFormProps) {
   const [apiKey, setApiKey] = useState("");
   const [selectedModelId, setSelectedModelId] = useState<string>("gemini-flash-lite-latest");
   const [showKey, setShowKey] = useState(false);
@@ -249,6 +249,26 @@ export function SmartKeyForm({ saveProviderKey, hasExistingKey }: SmartKeyFormPr
               {showKey ? "লুকান" : "দেখুন"}
             </button>
           </div>
+          {providerRegistry.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-neutral-400 mr-0.5">
+                সরাসরি Key আনুন:
+              </span>
+              {providerRegistry.map((p) => (
+                <a
+                  key={p.id}
+                  href={p.docsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-800 hover:border-blue-400 dark:hover:border-blue-500 text-[11px] font-semibold text-slate-700 dark:text-neutral-200 transition"
+                >
+                  <span>{p.logo}</span>
+                  <span>{p.name.split(" (")[0]}</span>
+                  <span className="text-blue-600 dark:text-blue-400">↗</span>
+                </a>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Instant Auto-Detection Banner */}

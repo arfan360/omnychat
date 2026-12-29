@@ -1,7 +1,7 @@
 // Omnichat Lightweight Service Worker (Phase 1 PWA + Push Ready)
 // Security rule: NEVER cache /api/* responses or authenticated workspace JSON.
 
-const CACHE_NAME = "omnichat-static-v1";
+const CACHE_NAME = "omnichat-static-v2";
 const STATIC_ASSETS = ["/icon.svg", "/manifest.json", "/favicon.ico"];
 
 self.addEventListener("install", (event) => {
@@ -34,6 +34,8 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
+  // Never intercept/cache Next.js dev chunks on localhost (dev chunk URLs are NOT immutable)
+  if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return;
   // Only handle same-origin requests; never intercept API, webhooks, or auth mutations
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;

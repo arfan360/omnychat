@@ -13,6 +13,12 @@ import {
   triggerNativeKillSwitch,
   triggerNativeVibrate,
 } from "@/lib/native/android-bridge";
+import {
+  createSpeechRefs,
+  detectSilentModeCommand,
+  speakAssistantReply,
+  stopAssistantSpeech,
+} from "@/lib/voice/assistant-speech";
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -128,12 +134,15 @@ export function AssistantClient({
   const isBn = locale === "bn";
 
   const [audioMode, setAudioMode] = useState<"local" | "call">("local");
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
   const [command, setCommand] = useState("");
   const [listening, setListening] = useState(false);
   const [running, setRunning] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const [stoppedBanner, setStoppedBanner] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [result, setResult] = useState<AssistantResponse | null>(null);
+  const [chatHistory, setChatHistory] = useState<Array<{ role: "user" | "assistant"; content: string }>>([]);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [installedHint, setInstalledHint] = useState<string | null>(null);
   const [notifStatus, setNotifStatus] = useState<NotificationPermission | "unsupported">("default");
@@ -144,6 +153,13 @@ export function AssistantClient({
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const speechRefs = useRef(createSpeechRefs());
+  const voiceReplyRef = useRef(true);
+  const spokenTranscriptRef = useRef("");
+
+  useEffect(() => {
+    voiceReplyRef.current = voiceReplyEnabled;
+  }, [voiceReplyEnabled]);
 
   useEffect(() => {
     let cancelled = false;
@@ -234,33 +250,38 @@ export function AssistantClient({
       }
     }, 0);
 
+    const refs = speechRefs.current;
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("beforeinstallprompt", onInstallPrompt);
       window.removeEventListener("appinstalled", onAppInstalled);
       recognitionRef.current?.abort();
       abortRef.current?.abort();
+      stopAssistantSpeech(refs);
     };
   }, [isBn]);
 
   function handleSwitchMode(nextMode: "local" | "call") {
     if (nextMode === "call") {
       // Audio lock rule: hard-mute local mic immediately when entering Call Mode
+      spokenTranscriptRef.current = "";
       recognitionRef.current?.abort();
       setListening(false);
+      stopAssistantSpeech(speechRefs.current);
+      setSpeaking(false);
     }
     setAudioMode(nextMode);
     setVoiceError(null);
   }
 
   function handleKillSwitch() {
+    spokenTranscriptRef.current = "";
     recognitionRef.current?.abort();
     setListening(false);
     abortRef.current?.abort();
     abortRef.current = null;
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    stopAssistantSpeech(speechRefs.current);
+    setSpeaking(false);
     triggerNativeKillSwitch();
     triggerNativeVibrate(180);
     setRunning(false);
@@ -317,6 +338,7 @@ export function AssistantClient({
       setListening(false);
       return;
     }
+    spokenTranscriptRef.current = "";
 
     const win = window as unknown as {
       SpeechRecognition?: SpeechRecognitionCtor;
@@ -342,7 +364,9 @@ export function AssistantClient({
       for (let i = 0; i < event.results.length; i += 1) {
         transcript += event.results[i][0]?.transcript ?? "";
       }
-      setCommand(transcript.trim());
+      const clean = transcript.trim();
+      spokenTranscriptRef.current = clean;
+      setCommand(clean);
     };
     rec.onerror = (event) => {
       setListening(false);
@@ -356,6 +380,11 @@ export function AssistantClient({
     };
     rec.onend = () => {
       setListening(false);
+      const finalSpoken = spokenTranscriptRef.current.trim();
+      spokenTranscriptRef.current = "";
+      if (finalSpoken) {
+        void handleSubmitCommand(finalSpoken);
+      }
     };
 
     recognitionRef.current = rec;
@@ -371,6 +400,38 @@ export function AssistantClient({
     const text = (rawText ?? command).trim();
     if (!text || running) return;
 
+    const silentCmd = detectSilentModeCommand(text);
+    if (silentCmd === "mute") {
+      setVoiceReplyEnabled(false);
+      voiceReplyRef.current = false;
+      stopAssistantSpeech(speechRefs.current);
+      setSpeaking(false);
+      setResult({
+        reply: isBn
+          ? "জি ভাই, ভয়েস উত্তর বন্ধ করা হলো — এখন থেকে চুপচাপ শুধু কাজ করবো।"
+          : "Voice replies muted. I will work silently.",
+        delegations: [],
+        requiresApproval: false,
+      });
+      return;
+    }
+    if (silentCmd === "unmute") {
+      setVoiceReplyEnabled(true);
+      voiceReplyRef.current = true;
+      const msg = isBn
+        ? "জি ভাই, ভয়েস উত্তর আবার চালু করেছি।"
+        : "Voice replies are back on.";
+      setResult({ reply: msg, delegations: [], requiresApproval: false });
+      void speakAssistantReply(
+        msg,
+        isBn ? "bn" : "en",
+        speechRefs.current,
+        () => setSpeaking(true),
+        () => setSpeaking(false)
+      );
+      return;
+    }
+
     setStoppedBanner(false);
     setVoiceError(null);
     setRunning(true);
@@ -383,10 +444,17 @@ export function AssistantClient({
       const res = await fetch("/api/assistant/command", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ command: text, mode: audioMode, locale: isBn ? "bn" : "en" }),
+        body: JSON.stringify({
+          command: text,
+          mode: audioMode,
+          locale: isBn ? "bn" : "en",
+          voiceReply: voiceReplyRef.current,
+          history: chatHistory.slice(-10),
+        }),
         signal: controller.signal,
       });
       const data = (await res.json().catch(() => ({}))) as AssistantResponse;
+      const replyText = (data.reply || data.message || "").trim();
       setResult({
         reply: data.reply,
         delegations: Array.isArray(data.delegations) ? data.delegations : [],
@@ -401,6 +469,22 @@ export function AssistantClient({
         webSearch: data.webSearch ?? null,
         sandboxFiles: Array.isArray(data.sandboxFiles) ? data.sandboxFiles : [],
       });
+      if (res.ok && replyText) {
+        setChatHistory((prev) => [
+          ...prev.slice(-8),
+          { role: "user", content: text },
+          { role: "assistant", content: replyText },
+        ]);
+      }
+      if (replyText && voiceReplyRef.current && audioMode !== "call") {
+        void speakAssistantReply(
+          replyText,
+          isBn ? "bn" : "en",
+          speechRefs.current,
+          () => setSpeaking(true),
+          () => setSpeaking(false)
+        );
+      }
     } catch (err) {
       if ((err as { name?: string })?.name !== "AbortError") {
         setResult({
@@ -677,29 +761,63 @@ export function AssistantClient({
             </p>
           </div>
 
-          <div className="inline-flex rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-100 dark:bg-neutral-800 p-1 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => handleSwitchMode("local")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                audioMode === "local"
-                  ? "bg-white dark:bg-neutral-900 text-emerald-700 dark:text-emerald-300 shadow-xs"
-                  : "text-slate-600 dark:text-neutral-400"
+              onClick={() => {
+                setVoiceReplyEnabled((prev) => {
+                  const next = !prev;
+                  voiceReplyRef.current = next;
+                  if (!next) {
+                    stopAssistantSpeech(speechRefs.current);
+                    setSpeaking(false);
+                  }
+                  return next;
+                });
+              }}
+              className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                voiceReplyEnabled
+                  ? "bg-blue-600 border-blue-600 text-white"
+                  : "bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200"
               }`}
             >
-              {isBn ? "লোকাল মোড" : "Local Mode"}
+              {speaking
+                ? isBn
+                  ? "🔊 বলছি..."
+                  : "🔊 Speaking..."
+                : voiceReplyEnabled
+                  ? isBn
+                    ? "🔊 ভয়েস উত্তর: ON"
+                    : "🔊 Voice Reply: ON"
+                  : isBn
+                    ? "🔇 সাইলেন্ট (শুধু কাজ)"
+                    : "🔇 Silent (Work Only)"}
             </button>
-            <button
-              type="button"
-              onClick={() => handleSwitchMode("call")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                audioMode === "call"
-                  ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs"
-                  : "text-slate-600 dark:text-neutral-400"
-              }`}
-            >
-              {isBn ? "কল মোড 🔒" : "Call Mode 🔒"}
-            </button>
+
+            <div className="inline-flex rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-100 dark:bg-neutral-800 p-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("local")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  audioMode === "local"
+                    ? "bg-white dark:bg-neutral-900 text-emerald-700 dark:text-emerald-300 shadow-xs"
+                    : "text-slate-600 dark:text-neutral-400"
+                }`}
+              >
+                {isBn ? "লোকাল মোড" : "Local Mode"}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchMode("call")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                  audioMode === "call"
+                    ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs"
+                    : "text-slate-600 dark:text-neutral-400"
+                }`}
+              >
+                {isBn ? "কল মোড 🔒" : "Call Mode 🔒"}
+              </button>
+            </div>
           </div>
         </div>
 
