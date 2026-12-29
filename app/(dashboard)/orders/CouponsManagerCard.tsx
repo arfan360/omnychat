@@ -102,8 +102,8 @@ export default function CouponsManagerCard() {
 
       {open && (
         <div className="border-t border-neutral-100 dark:border-neutral-800 p-4 space-y-4 text-xs">
-          <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
-            <div className="sm:col-span-1">
+          <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2 items-end">
+            <div className="lg:col-span-1">
               <label className="block text-[11px] font-semibold text-neutral-500 mb-1">কোড *</label>
               <input
                 required
@@ -113,7 +113,7 @@ export default function CouponsManagerCard() {
                 className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 p-2 font-mono uppercase"
               />
             </div>
-            <div className="sm:col-span-1">
+            <div className="lg:col-span-1">
               <label className="block text-[11px] font-semibold text-neutral-500 mb-1">ধরন</label>
               <select
                 value={discountType}
@@ -125,7 +125,7 @@ export default function CouponsManagerCard() {
                 <option value="free_delivery">ফ্রি ডেলিভারি</option>
               </select>
             </div>
-            <div className="sm:col-span-1">
+            <div className="lg:col-span-1">
               <label className="block text-[11px] font-semibold text-neutral-500 mb-1">ছাড়ের মান</label>
               <input
                 type="number"
@@ -136,7 +136,7 @@ export default function CouponsManagerCard() {
                 className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 p-2 font-mono disabled:opacity-50"
               />
             </div>
-            <div className="sm:col-span-1">
+            <div className="lg:col-span-1">
               <label className="block text-[11px] font-semibold text-neutral-500 mb-1">ন্যূনতম অর্ডার (৳)</label>
               <input
                 type="number"
@@ -146,28 +146,28 @@ export default function CouponsManagerCard() {
                 className="w-full rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 p-2 font-mono"
               />
             </div>
-            <div className="sm:col-span-1">
+            <div className="sm:col-span-2 lg:col-span-2">
               <label className="block text-[11px] font-semibold text-neutral-500 mb-1">ব্যবহার সীমা / মেয়াদ</label>
-              <div className="flex gap-1">
+              <div className="flex gap-2">
                 <input
                   type="number"
                   min={1}
                   placeholder="লিমিট"
                   value={usageLimit}
                   onChange={(e) => setUsageLimit(e.target.value)}
-                  className="w-16 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 p-2 font-mono"
+                  className="w-24 shrink-0 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 p-2 font-mono"
                 />
                 <input
                   type="date"
                   value={expiryDate}
                   onChange={(e) => setExpiryDate(e.target.value)}
-                  className="flex-1 min-w-0 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 p-2"
+                  className="flex-1 min-w-[140px] rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 p-2"
                 />
               </div>
             </div>
             <button
               type="submit"
-              className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer lg:col-span-1"
             >
               + যোগ করুন
             </button>

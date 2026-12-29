@@ -188,7 +188,7 @@ export default function SmartOpsPage() {
               disabled={busy}
               className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold disabled:opacity-50 cursor-pointer"
             >
-              {busy ? "বিশ্লেষণ চলছে…" : "✨ প্রস্তাব তৈরি করুন"}
+              {busy ? "বিশ্লেষণ চলছে…" : "প্রস্তাব তৈরি করুন"}
             </button>
           </div>
 

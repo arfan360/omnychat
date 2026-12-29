@@ -1,8 +1,8 @@
 // Omnichat Lightweight Service Worker (Phase 1 PWA + Push Ready)
 // Security rule: NEVER cache /api/* responses or authenticated workspace JSON.
 
-const CACHE_NAME = "omnichat-static-v2";
-const STATIC_ASSETS = ["/icon.svg", "/manifest.json", "/favicon.ico"];
+const CACHE_NAME = "omnichat-static-v4";
+const STATIC_ASSETS = ["/favicon.ico", "/icon.svg", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/manifest.json"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -107,8 +107,8 @@ self.addEventListener("push", (event) => {
 
   const options = {
     body: payload.body,
-    icon: "/icon.svg",
-    badge: "/icon.svg",
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
     tag: payload.tag,
     renotify: true,
     requireInteraction: payload.type === "incoming_approval_call",

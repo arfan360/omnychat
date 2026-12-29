@@ -59,6 +59,23 @@ body {
   background: rgba(100, 116, 139, 0.3);
   border-radius: 9999px;
 }
+
+/* Smooth blue-violet Gemini Live sound wave animation */
+@keyframes gemini-wave {
+  0%, 100% {
+    transform: scaleY(0.35);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scaleY(1.0);
+    opacity: 1;
+  }
+}
+
+.gemini-wave-bar {
+  transform-origin: center;
+  animation: gemini-wave 0.95s ease-in-out infinite;
+}
 *::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.5);
 }

@@ -15,7 +15,8 @@ export type AgentRealtimeEventType =
   | "task.updated"
   | "kill_switch"
   | "audio_mode"
-  | "device.heartbeat";
+  | "device.heartbeat"
+  | "overlay.control";
 
 export interface AgentRealtimeEvent {
   type: AgentRealtimeEventType;

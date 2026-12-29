@@ -33,9 +33,10 @@ const client =
   globalForDb._pgClient ??
   postgres(connectionString, {
     prepare: false, // Required for Supabase Transaction Pooler (PgBouncer :6543)
-    max: 10,
-    idle_timeout: 20,
-    connect_timeout: 15,
+    max: 15,
+    idle_timeout: 15,
+    max_lifetime: 60 * 5,
+    connect_timeout: 10,
     ssl: connectionString.includes("localhost") || connectionString.includes("127.0.0.1")
       ? false
       : "require",

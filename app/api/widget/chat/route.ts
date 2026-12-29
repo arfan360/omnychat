@@ -4,6 +4,7 @@ import { workspaces } from "@/db/schema.core";
 import { aiAgents } from "@/db/schema.ai";
 import { contacts, conversations, messages, channels } from "@/db/schema.channels";
 import { generateAiReply } from "@/lib/ai/agent";
+import { executeAndFormatAiToolCalls } from "@/lib/ai/process-message-job";
 import { getWorkspaceProviderKeys } from "@/lib/ai/provider";
 import { recordAiReplyCharge, shouldBlockForLowBalance } from "@/lib/billing/metering";
 import { eq, and, asc, gt } from "drizzle-orm";
@@ -108,15 +109,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid workspace ID" }, { status: 404 });
   }
 
-  // Find active AI agent
-  const [agent] = await db
+  // Find or auto-create active AI agent so fresh workspaces work out-of-the-box
+  let [agent] = await db
     .select()
     .from(aiAgents)
     .where(and(eq(aiAgents.workspaceId, workspaceId), eq(aiAgents.isActive, true)))
     .limit(1);
 
   if (!agent) {
-    return NextResponse.json({ error: "No AI agent configured for this workspace" }, { status: 400 });
+    [agent] = await db
+      .insert(aiAgents)
+      .values({ workspaceId, name: `${workspace.name} AI Assistant`, isActive: true })
+      .returning();
   }
 
   // Find or create web chat channel
@@ -213,10 +217,14 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Generate AI reply using the Central Brain
+  // Generate AI reply using the Central Brain + execute real order/coupon/tracking/card tools
   let aiReplyText = "";
   let laneUsed: string | undefined;
   let routingMeta: { provider: string; model: string; tier: "fast" | "balanced" | "power" } | undefined;
+  let dispatchedCards: Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }> = [];
+  let quickReplySpec: { promptText: string; options: string[] } | null = null;
+  let orderNumber: string | undefined;
+  let trackingUrl: string | undefined;
   try {
     const ownKeys = await getWorkspaceProviderKeys(workspaceId);
     const hasOwnKey = ownKeys.length > 0;
@@ -230,9 +238,29 @@ export async function POST(req: NextRequest) {
         customerMessage: customerText,
         attachments,
       });
-      aiReplyText = aiResult.reply;
       laneUsed = aiResult.laneUsed;
       routingMeta = aiResult.routingMeta;
+
+      const toolOutcome =
+        aiResult.toolCalls && aiResult.toolCalls.length > 0
+          ? await executeAndFormatAiToolCalls(workspaceId, conversationId, aiResult.toolCalls)
+          : null;
+
+      dispatchedCards = toolOutcome?.dispatchedCards ?? [];
+      quickReplySpec = toolOutcome?.quickReplySpec ?? null;
+      orderNumber = toolOutcome?.orderNumber;
+      trackingUrl = toolOutcome?.trackingUrl;
+
+      const extraNotes =
+        toolOutcome && toolOutcome.extraToolNotes.length > 0
+          ? `\n\n${toolOutcome.extraToolNotes.join("\n")}`
+          : "";
+      aiReplyText = `${aiResult.reply}${extraNotes}${toolOutcome?.orderConfirmationNote ?? ""}`.trim();
+
+      if (!aiReplyText && dispatchedCards.length > 0) {
+        aiReplyText = "নিচে আমাদের পণ্যগুলো দেখুন — কোনোটি নিতে চাইলে জানাবেন।";
+      }
+
       await recordAiReplyCharge({
         workspaceId,
         conversationId,
@@ -249,8 +277,16 @@ export async function POST(req: NextRequest) {
 
   // Detect if AI provided or recommended a product image
   const imgMatch = aiReplyText.match(/https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?/i);
-  const productImageUrl = imgMatch ? imgMatch[0] : undefined;
-  const aiAttachments = productImageUrl ? [{ type: "image", url: productImageUrl }] : [];
+  const productImageUrl = imgMatch ? imgMatch[0] : dispatchedCards[0]?.imageUrl;
+  const aiAttachments =
+    dispatchedCards.length > 0
+      ? dispatchedCards
+          .filter((c) => Boolean(c.imageUrl))
+          .slice(0, 10)
+          .map((c) => ({ type: "image", url: c.imageUrl as string, title: c.title, subtitle: c.subtitle }))
+      : productImageUrl
+      ? [{ type: "image", url: productImageUrl }]
+      : [];
 
   // Save AI message
   await db.insert(messages).values({
@@ -274,6 +310,9 @@ export async function POST(req: NextRequest) {
     reply: aiReplyText,
     imageUrl: productImageUrl,
     attachments: aiAttachments,
+    ...(dispatchedCards.length > 0 ? { cards: dispatchedCards } : {}),
+    ...(quickReplySpec ? { quickReplies: quickReplySpec } : {}),
+    ...(orderNumber ? { orderNumber, trackingUrl } : {}),
     ...(laneUsed ? { laneUsed } : {}),
     ...(routingMeta ? { routingMeta } : {}),
   });

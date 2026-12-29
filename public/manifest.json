@@ -12,23 +12,41 @@
   "categories": ["business", "productivity", "utilities"],
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any maskable"
     },
     {
       "src": "/favicon.ico",
-      "sizes": "64x64 32x32 24x24 16x16",
+      "sizes": "16x16 32x32 48x48 64x64 256x256",
       "type": "image/x-icon"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
     }
   ],
   "shortcuts": [
     {
-      "name": "AI Assistant",
-      "short_name": "Assistant",
-      "url": "/assistant",
-      "description": "Open voice & multi-agent command center"
+      "name": "AI ভাই (লাইভ)",
+      "short_name": "AI Live",
+      "url": "/assistant?autostart=live",
+      "description": "Open AI Assistant in instant voice mode"
+    },
+    {
+      "name": "AI চ্যাট (মিনি)",
+      "short_name": "AI App",
+      "url": "/assistant?mode=mini",
+      "description": "Open Gemini-style AI chat window"
     },
     {
       "name": "Dashboard",
@@ -41,12 +59,6 @@
       "short_name": "Inbox",
       "url": "/inbox",
       "description": "Open unified customer inbox"
-    },
-    {
-      "name": "Voice Calls",
-      "short_name": "Voice",
-      "url": "/voice",
-      "description": "Open voice calling & Android gateway"
     }
   ]
 }

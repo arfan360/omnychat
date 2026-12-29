@@ -18,6 +18,11 @@ const PaymentRequestSchema = z.object({
   paymentMethod: z.enum(["bkash", "nagad", "rocket", "bank", "sslcommerz", "stripe"]),
   senderNumber: z.string().trim().min(6).max(32),
   trxId: z.string().trim().min(4).max(64),
+  receiptDataUrl: z
+    .string()
+    .max(1_500_000)
+    .refine((v) => /^data:image\/(jpeg|jpg|png|webp);base64,/.test(v), "Invalid receipt image format")
+    .optional(),
   idempotencyKey: z.string().trim().min(8).max(120),
 });
 
@@ -97,7 +102,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "সঠিক পেমেন্ট তথ্য, নম্বর এবং TrxID দিন।" }, { status: 400 });
   }
 
-  const { planSlug, amountBdt, requestedTokens, paymentMethod, senderNumber, trxId, idempotencyKey } = parsed.data;
+  const { planSlug, amountBdt, requestedTokens, paymentMethod, senderNumber, trxId, receiptDataUrl, idempotencyKey } = parsed.data;
   const workspaceId = context.activeWorkspace.id;
 
   // Idempotency guard — return existing record if retried
@@ -139,6 +144,7 @@ export async function POST(req: NextRequest) {
       paymentMethod,
       senderNumber,
       trxId,
+      receiptDataUrl: receiptDataUrl ?? null,
       idempotencyKey,
       status: "pending",
     })

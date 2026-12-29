@@ -241,6 +241,8 @@ export default function OrdersClient({ initialOrders, workspaceId }: Props) {
         setNewDeliveryAddress("");
         setNewProductName("");
         router.refresh();
+      } else {
+        alert(data.error || "অর্ডার তৈরি করা যায়নি। তথ্য যাচাই করে আবার চেষ্টা করুন।");
       }
     } catch (e) {
       console.error("Order creation error:", e);
@@ -337,7 +339,7 @@ export default function OrdersClient({ initialOrders, workspaceId }: Props) {
         </div>
 
         {/* Status Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {statusOptions.map((opt) => (
             <button
               key={opt.id}

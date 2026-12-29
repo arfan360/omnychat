@@ -5,6 +5,8 @@ import { workspaces } from "@/db/schema.core";
 import { conversations, messages } from "@/db/schema.channels";
 import { pendingAiActions } from "@/db/schema.connected-apps";
 import { sendOutboundConversationMessage } from "@/lib/messaging/outbound";
+import { expireTimedOutApprovals } from "@/lib/notifications/approval-fallback-engine";
+import { agentTasks } from "@/db/schema.agent";
 import { withSystemContext } from "@/lib/db/rls-context";
 
 export const runtime = "nodejs";
@@ -18,6 +20,8 @@ export const maxDuration = 60;
  * 1. Wake up conversations whose `snoozeUntil <= now`.
  * 2. Dispatch due scheduled follow-ups (`pending_ai_actions` with `toolName = 'scheduled_followup'`).
  * 3. Trigger courier sync across active workspaces via internal route logic.
+ * 4. Auto-expire timed-out `pending_approval` desktop tasks strictly to `expired_no_action`
+ *    (NEVER `approved`).
  */
 async function runMaintenance(req: NextRequest) {
   const authHeader = req.headers.get("authorization") || "";
@@ -32,6 +36,7 @@ async function runMaintenance(req: NextRequest) {
   let followupsSent = 0;
   let followupsFailed = 0;
   let courierWorkspacesSynced = 0;
+  let approvalsExpired = 0;
 
   try {
     // 1. Wake up expired snoozed conversations
@@ -131,6 +136,23 @@ async function runMaintenance(req: NextRequest) {
           .catch(() => {});
       }
     }
+
+    // 4. Auto-expire unanswered `pending_approval` agent tasks -> `expired_no_action`
+    //    (NEVER auto-approves!)
+    const wsWithPending = await withSystemContext((tx) =>
+      tx
+        .selectDistinct({ workspaceId: agentTasks.workspaceId })
+        .from(agentTasks)
+        .where(eq(agentTasks.status, "pending_approval"))
+        .limit(50)
+    );
+    for (const row of wsWithPending) {
+      const res = await expireTimedOutApprovals(row.workspaceId).catch(() => ({
+        expiredCount: 0,
+        expiredIds: [] as string[],
+      }));
+      approvalsExpired += res.expiredCount;
+    }
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : String(err) },
@@ -145,6 +167,8 @@ async function runMaintenance(req: NextRequest) {
     followupsSent,
     followupsFailed,
     courierWorkspacesSynced,
+    approvalsExpired,
+    neverAutoApprove: true,
   });
 }
 

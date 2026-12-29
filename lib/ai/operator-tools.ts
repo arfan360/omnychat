@@ -53,7 +53,7 @@ import {
   OFFICIAL_BILLING_LINKS,
   replyToFacebookPostComment,
 } from "@/lib/social/ads-and-comments";
-import { createDirectOrder } from "@/lib/ecommerce/orders";
+import { createDirectOrder, restockOrderItems } from "@/lib/ecommerce/orders";
 import fs from "node:fs/promises";
 
 export interface ExecutedActionRecord {
@@ -197,6 +197,23 @@ export function buildOperatorTools(ctx: OperatorContext) {
         if (!canMutate) {
           return { error: "শুধুমাত্র দোকানের মালিক বা অ্যাডমিন অর্ডারের স্ট্যাটাস পরিবর্তন করতে পারবেন।" };
         }
+        const normalizedOrderNo = orderNumber.trim().toUpperCase();
+        const [before] = await withTenantContext(ctx.workspaceId, (tx) =>
+          tx
+            .select({ id: orders.id, status: orders.status, orderNumber: orders.orderNumber })
+            .from(orders)
+            .where(and(eq(orders.workspaceId, ctx.workspaceId), eq(orders.orderNumber, normalizedOrderNo)))
+            .limit(1)
+        );
+        if (!before) {
+          await logAction(ctx, {
+            tool: "update_order_status",
+            label: `অর্ডার ${normalizedOrderNo} পাওয়া যায়নি`,
+            status: "failed",
+            summary: "অর্ডার নম্বর মিলেনি",
+          }, "update_order_status");
+          return { error: `Order ${normalizedOrderNo} not found in this workspace.` };
+        }
         const [updated] = await withTenantContext(ctx.workspaceId, (tx) =>
           tx
             .update(orders)
@@ -205,25 +222,24 @@ export function buildOperatorTools(ctx: OperatorContext) {
               ...(newStatus === "cancelled" && reason ? { cancelReason: reason } : {}),
               updatedAt: new Date(),
             })
-            .where(and(eq(orders.workspaceId, ctx.workspaceId), eq(orders.orderNumber, orderNumber.trim())))
-            .returning({ orderNumber: orders.orderNumber, status: orders.status })
+            .where(and(eq(orders.workspaceId, ctx.workspaceId), eq(orders.id, before.id)))
+            .returning({ id: orders.id, orderNumber: orders.orderNumber, status: orders.status })
         );
-        if (!updated) {
-          await logAction(ctx, {
-            tool: "update_order_status",
-            label: `অর্ডার ${orderNumber} পাওয়া যায়নি`,
-            status: "failed",
-            summary: "অর্ডার নম্বর মিলেনি",
-          }, "update_order_status");
-          return { error: `Order ${orderNumber} not found in this workspace.` };
+        let restockedCount = 0;
+        if (
+          (newStatus === "cancelled" || newStatus === "returned") &&
+          before.status !== "cancelled" &&
+          before.status !== "returned"
+        ) {
+          restockedCount = await restockOrderItems(ctx.workspaceId, before.id).catch(() => 0);
         }
         await logAction(ctx, {
           tool: "update_order_status",
           label: `অর্ডার ${updated.orderNumber} স্ট্যাটাস পরিবর্তন`,
           status: "success",
-          summary: `নতুন স্ট্যাটাস: ${updated.status}`,
+          summary: `নতুন স্ট্যাটাস: ${updated.status}${restockedCount > 0 ? ` (${restockedCount}টি স্টকে ফেরত)` : ""}`,
         }, "update_order_status");
-        return { success: true, order: updated };
+        return { success: true, order: updated, restockedCount };
       },
     }),
 
@@ -1415,9 +1431,11 @@ export function buildOperatorTools(ctx: OperatorContext) {
         customerPhone: z.string().min(6).max(30),
         deliveryAddress: z.string().min(3).max(300),
         deliveryCity: z.string().optional(),
+        couponCode: z.string().optional(),
         items: z
           .array(
             z.object({
+              productId: z.string().optional(),
               productName: z.string().min(1),
               quantity: z.number().int().min(1).default(1),
               unitPrice: z.number().nonnegative(),
@@ -1426,19 +1444,47 @@ export function buildOperatorTools(ctx: OperatorContext) {
             })
           )
           .min(1),
-        deliveryFee: z.number().nonnegative().default(70),
+        deliveryFee: z.number().nonnegative().optional(),
       }),
       execute: async (input) => {
         try {
+          const wsProds = await withTenantContext(ctx.workspaceId, (tx) =>
+            tx
+              .select({ id: products.id, name: products.name, images: products.images })
+              .from(products)
+              .where(and(eq(products.workspaceId, ctx.workspaceId), eq(products.isActive, true)))
+              .limit(60)
+          );
+          const resolvedItems = input.items.map((it) => {
+            const isUuid = typeof it.productId === "string" && /^[0-9a-f-]{36}$/i.test(it.productId.trim());
+            const nameLow = it.productName.trim().toLowerCase();
+            const matched =
+              (isUuid && wsProds.find((p) => p.id === it.productId!.trim())) ||
+              wsProds.find((p) => {
+                const pn = p.name.toLowerCase();
+                return pn.includes(nameLow) || nameLow.includes(pn);
+              });
+            return {
+              ...it,
+              productId: matched?.id ?? (isUuid ? it.productId!.trim() : undefined),
+              productImage: matched && Array.isArray(matched.images) ? matched.images[0] : undefined,
+            };
+          });
+          const city = input.deliveryCity?.trim() || "Dhaka";
+          const isOutside = /outside|বাইরে|চট্টগ্রাম|সিলেট|রাজশাহী|খুলনা|বরিশাল|রংপুর|ময়মনসিংহ|ময়মনসিংহ|কুমিল্লা|গাজীপুর/i.test(city);
+          const deliveryFee = input.deliveryFee !== undefined ? input.deliveryFee : isOutside ? 130 : 70;
+
           const order = await createDirectOrder({
             workspaceId: ctx.workspaceId,
             customerName: input.customerName,
             customerPhone: input.customerPhone,
             deliveryAddress: input.deliveryAddress,
-            deliveryCity: input.deliveryCity,
-            items: input.items,
-            deliveryFee: input.deliveryFee,
+            deliveryCity: city,
+            couponCode: input.couponCode,
+            items: resolvedItems,
+            deliveryFee,
             channelType: "command_agent",
+            strictDbPrices: true,
           });
           await logAction(ctx, {
             tool: "create_order_as_owner",

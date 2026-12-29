@@ -310,6 +310,16 @@ export async function restockOrderItems(workspaceId: string, orderId: string): P
 
 export async function lookupOrderStatus(workspaceId: string, query: string) {
   const clean = query.trim();
+  const digits = clean.replace(/\D/g, "");
+  const phoneVariants = new Set<string>([clean]);
+  if (digits.length >= 10) {
+    const tail10 = digits.slice(-10);
+    phoneVariants.add(`0${tail10}`);
+    phoneVariants.add(`880${tail10}`);
+    phoneVariants.add(`+880${tail10}`);
+    phoneVariants.add(digits);
+  }
+  const phoneConds = Array.from(phoneVariants).map((p) => eq(orders.customerPhone, p));
 
   const [order] = await db
     .select()
@@ -319,8 +329,8 @@ export async function lookupOrderStatus(workspaceId: string, query: string) {
         eq(orders.workspaceId, workspaceId),
         or(
           eq(orders.orderNumber, clean.toUpperCase()),
-          eq(orders.customerPhone, clean),
-          eq(orders.courierTrackingCode, clean)
+          eq(orders.courierTrackingCode, clean),
+          ...phoneConds
         )
       )
     )

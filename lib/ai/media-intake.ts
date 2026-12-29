@@ -241,7 +241,7 @@ export async function transcribeCustomerVoice(
                   role: "user",
                   parts: [
                     {
-                      text: "Transcribe this customer voice message verbatim in the exact spoken language (Bengali, Banglish, or English). Return ONLY the spoken words without explanations. If audio is completely silent or unintelligible, return '[UNINTELLIGIBLE]'.",
+                      text: "Transcribe this customer voice message verbatim in the EXACT language spoken (auto-detect ANY language: Bengali, Banglish, English, Hindi, Urdu, Arabic, Spanish, French, Tamil, Chinese, etc.). Return ONLY the spoken words without explanations. If audio is completely silent or unintelligible, return '[UNINTELLIGIBLE]'.",
                     },
                     {
                       inlineData: { mimeType: safeMime, data: base64Audio },

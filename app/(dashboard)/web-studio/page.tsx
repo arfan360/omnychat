@@ -235,7 +235,7 @@ export default function WebStudioPage() {
             disabled={generating}
             className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold disabled:opacity-50 cursor-pointer"
           >
-            {generating ? "তৈরি হচ্ছে…" : "✨ AI দিয়ে বানান"}
+            {generating ? "তৈরি হচ্ছে…" : "AI দিয়ে বানান"}
           </button>
         </div>
       </form>

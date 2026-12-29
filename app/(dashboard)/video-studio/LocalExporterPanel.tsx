@@ -192,7 +192,7 @@ export default function LocalExporterPanel({
       return;
     }
     setSubtitleText(aiScriptLines.join("\n"));
-    onNotify("✨ AI স্ক্রিপ্টের লাইনগুলো সাবটাইটেলে বসানো হয়েছে!");
+    onNotify("AI স্ক্রিপ্টের লাইনগুলো সাবটাইটেলে বসানো হয়েছে!");
   };
 
   const downloadSrtNow = () => {
@@ -496,7 +496,7 @@ export default function LocalExporterPanel({
                 onClick={fillFromAiScript}
                 className="text-blue-600 font-semibold cursor-pointer"
               >
-                ✨ AI স্ক্রিপ্ট থেকে আনুন
+                AI স্ক্রিপ্ট থেকে আনুন
               </button>
             )}
             <button

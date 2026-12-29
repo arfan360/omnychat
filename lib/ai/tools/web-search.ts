@@ -152,18 +152,86 @@ export async function runLiveWebSearch(
           }
         }
       }
-      return {
-        provider: "duckduckgo",
-        query,
-        results: items,
-        note:
-          items.length === 0
-            ? "No instant results found. Configure TAVILY_API_KEY or SERPER_API_KEY for full web search."
-            : undefined,
-      };
+      if (items.length > 0) {
+        return {
+          provider: "duckduckgo",
+          query,
+          results: items,
+        };
+      }
     }
   } catch {
-    // Return honest empty result
+    // Continue to DuckDuckGo HTML fallback
+  }
+
+  // 4. Free DuckDuckGo HTML search fallback (returns real web links for Bengali & general queries!)
+  try {
+    const htmlUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+    const htmlRes = await fetch(htmlUrl, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": "bn-BD,bn;q=0.9,en-US;q=0.8,en;q=0.7",
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (htmlRes.ok) {
+      const html = await htmlRes.text();
+      const items: WebSearchResultItem[] = [];
+      const linkRegex = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+      const snippetRegex = /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>|<div[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/div>/gi;
+
+      const stripHtml = (s: string) =>
+        s
+          .replace(/<[^>]+>/g, "")
+          .replace(/&amp;/g, "&")
+          .replace(/&quot;/g, '"')
+          .replace(/&#x27;|&#39;/g, "'")
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">")
+          .replace(/\s+/g, " ")
+          .trim();
+
+      const snippets: string[] = [];
+      let sm: RegExpExecArray | null;
+      while ((sm = snippetRegex.exec(html)) !== null && snippets.length < limit + 2) {
+        snippets.push(stripHtml(sm[1] || sm[2] || ""));
+      }
+
+      let lm: RegExpExecArray | null;
+      let idx = 0;
+      while ((lm = linkRegex.exec(html)) !== null && items.length < limit) {
+        let targetUrl = stripHtml(lm[1]);
+        // Unwrap DuckDuckGo redirect URLs (`//duckduckgo.com/l/?uddg=...`)
+        if (targetUrl.includes("uddg=")) {
+          try {
+            const full = targetUrl.startsWith("//") ? `https:${targetUrl}` : targetUrl;
+            const uddg = new URL(full).searchParams.get("uddg");
+            if (uddg) targetUrl = uddg;
+          } catch {
+            // keep original
+          }
+        }
+        if (isSafeHttpUrl(targetUrl)) {
+          items.push({
+            title: stripHtml(lm[2]).slice(0, 140),
+            url: targetUrl,
+            snippet: (snippets[idx] || "").slice(0, 300),
+          });
+        }
+        idx += 1;
+      }
+
+      if (items.length > 0) {
+        return {
+          provider: "duckduckgo",
+          query,
+          results: items,
+        };
+      }
+    }
+  } catch {
+    // Return honest empty result below
   }
 
   return {

@@ -255,7 +255,7 @@ export default function GrowthControlsCard() {
                     onChange={(e) => setRisk({ ...risk, autoReviewRequireApproval: e.target.checked })}
                     className="accent-amber-600"
                   />
-                  ✅ পাঠানোর আগে আমার অনুমোদন নেবে
+                  পাঠানোর আগে আমার অনুমোদন নেবে
                 </label>
               )}
               <div className="flex gap-2">

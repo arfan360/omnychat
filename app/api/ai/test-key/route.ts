@@ -5,6 +5,8 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGroq } from "@ai-sdk/groq";
+import { createMistral } from "@ai-sdk/mistral";
+import { createCohere } from "@ai-sdk/cohere";
 import { z } from "zod";
 
 const TestKeySchema = z.object({
@@ -49,8 +51,26 @@ export async function POST(req: NextRequest) {
       case "groq":
         modelInstance = createGroq({ apiKey })(modelId);
         break;
+      case "mistral":
+        modelInstance = createMistral({ apiKey })(modelId);
+        break;
+      case "cohere":
+        modelInstance = createCohere({ apiKey })(modelId);
+        break;
+      case "deepseek":
+        modelInstance = createOpenAI({ apiKey, baseURL: "https://api.deepseek.com/v1" })(modelId);
+        break;
+      case "together":
+        modelInstance = createOpenAI({ apiKey, baseURL: "https://api.together.xyz/v1" })(modelId);
+        break;
+      case "openrouter":
+        modelInstance = createOpenAI({ apiKey, baseURL: "https://openrouter.ai/api/v1" })(modelId);
+        break;
       default:
-        modelInstance = createGoogleGenerativeAI({ apiKey })(modelId);
+        return NextResponse.json(
+          { success: false, message: `অসমর্থিত AI প্রোভাইডার: ${provider}` },
+          { status: 400 }
+        );
     }
 
     // Run a tiny 1-token test prompt

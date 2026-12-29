@@ -113,7 +113,7 @@ export async function POST(request: NextRequest) {
   }
 
   const { command, targetDevice, audioMode, locale } = parsed.data;
-  const plan = planDelegations(command, locale);
+  const plan = planDelegations(command, locale, parsed.data.taskType);
   const taskType =
     parsed.data.taskType ??
     (plan.delegations.some((d) => d.agentId === "desktop_control")
@@ -126,8 +126,8 @@ export async function POST(request: NextRequest) {
 
   const initialStatus = plan.requiresApproval ? "pending_approval" : "queued";
 
-  const [created] = await withTenantContext(caller.workspaceId, async (tx) => {
-    return tx
+  const [created, latestDevices] = await withTenantContext(caller.workspaceId, async (tx) => {
+    const [taskRow] = await tx
       .insert(agentTasks)
       .values({
         workspaceId: caller.workspaceId,
@@ -140,7 +140,27 @@ export async function POST(request: NextRequest) {
         audioMode,
       })
       .returning();
+
+    const devRows = await tx
+      .select({
+        deviceName: desktopDevices.deviceName,
+        status: desktopDevices.status,
+        killSwitchActive: desktopDevices.killSwitchActive,
+        lastSeenAt: desktopDevices.lastSeenAt,
+      })
+      .from(desktopDevices)
+      .where(eq(desktopDevices.workspaceId, caller.workspaceId))
+      .orderBy(desc(desktopDevices.lastSeenAt))
+      .limit(1);
+
+    return [taskRow, devRows] as const;
   });
+
+  const latestDev = latestDevices[0] ?? null;
+  const recentlySeen =
+    latestDev?.lastSeenAt && Date.now() - new Date(latestDev.lastSeenAt).getTime() < 90_000;
+  const pcDeviceOnline = Boolean(latestDev && latestDev.status === "online" && recentlySeen);
+  const pcKillSwitchActive = Boolean(latestDev?.killSwitchActive);
 
   // Trigger real 4-step fallback chain whenever explicit human approval is required
   const fallbackResult =
@@ -170,6 +190,9 @@ export async function POST(request: NextRequest) {
       fallbackAttempts: fallbackResult?.attempts ?? [],
       neverAutoApprove: true,
       realtimeMode: busResult.mode,
+      pcDeviceOnline,
+      pcKillSwitchActive,
+      pcDeviceName: latestDev?.deviceName ?? null,
     },
     { status: 201 }
   );

@@ -12,6 +12,7 @@ interface AdminPayment {
   paymentMethod: string;
   senderNumber: string | null;
   trxId: string;
+  receiptDataUrl?: string | null;
   status: string;
   adminNote: string | null;
   createdAt: string;
@@ -36,6 +37,16 @@ export default function AdminBillingPanel() {
   const [feedback, setFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
+  const [previewPayment, setPreviewPayment] = useState<AdminPayment | null>(null);
+
+  useEffect(() => {
+    if (!previewPayment) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPreviewPayment(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [previewPayment]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -87,6 +98,7 @@ export default function AdminBillingPanel() {
               ? "✅ অনুমোদিত! ব্যালেন্স/কয়েন যোগ হয়ে AI চালু হয়েছে এবং মার্চেন্টকে নোটিফিকেশন পাঠানো হয়েছে।"
               : "📩 প্রত্যাখ্যাত! আপনার লিখিত কারণ মার্চেন্টের কাছে মেসেজ হিসেবে পাঠানো হয়েছে।",
         });
+        setPreviewPayment(null);
         await load();
       }
     } finally {
@@ -344,9 +356,38 @@ export default function AdminBillingPanel() {
                     </span>
                   </div>
                 </div>
-                <p className="text-[11px] text-slate-700 dark:text-slate-300 font-mono">
-                  মাধ্যম: {p.paymentMethod.toUpperCase()} · নম্বর: {p.senderNumber || "—"} · TrxID: {p.trxId}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300 font-mono">
+                    মাধ্যম: {p.paymentMethod.toUpperCase()} · নম্বর: {p.senderNumber || "—"} · TrxID: {p.trxId}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPayment(p)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition ${
+                      p.receiptDataUrl
+                        ? "bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-100"
+                        : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100"
+                    }`}
+                  >
+                    {p.receiptDataUrl ? "🔍 রসিদ ও বিস্তারিত" : "📄 বিস্তারিত"}
+                  </button>
+                </div>
+
+                {p.receiptDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPayment(p)}
+                    className="self-start rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 hover:ring-2 hover:ring-blue-500/40 cursor-pointer transition"
+                    title="বড় করে রসিদ দেখতে ক্লিক করুন"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={p.receiptDataUrl}
+                      alt={`Receipt ${p.trxId}`}
+                      className="h-20 w-auto max-w-[200px] object-cover block"
+                    />
+                  </button>
+                )}
 
                 {p.adminNote && p.status !== "pending" && (
                   <p
@@ -404,6 +445,106 @@ export default function AdminBillingPanel() {
           </div>
         )}
       </div>
+
+      {/* Super Admin Receipt Preview + Quick Approve/Reject Modal */}
+      {previewPayment && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4"
+          onClick={() => setPreviewPayment(null)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  🧾 পেমেন্ট রসিদ যাচাই — {previewPayment.workspaceName}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5">
+                  {previewPayment.requestedByEmail} · ৳{Number(previewPayment.amountBdt).toLocaleString("en-US")} · {previewPayment.paymentMethod.toUpperCase()} · TrxID: {previewPayment.trxId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewPayment(null)}
+                aria-label="বন্ধ করুন"
+                className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {previewPayment.receiptDataUrl ? (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2 flex items-center justify-center">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={previewPayment.receiptDataUrl}
+                  alt={`Receipt ${previewPayment.trxId}`}
+                  className="max-h-[52vh] w-auto rounded-lg object-contain"
+                />
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-6 text-center text-xs text-slate-500">
+                মার্চেন্ট কোনো রসিদ/স্ক্রিনশট সংযুক্ত করেননি। TrxID ({previewPayment.trxId}) ও প্রেরকের নম্বর ({previewPayment.senderNumber || "—"}) মিলিয়ে যাচাই করুন।
+              </div>
+            )}
+
+            <div className="grid sm:grid-cols-3 gap-2 text-xs">
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                <p className="text-[10px] text-slate-500">প্রেরকের নম্বর</p>
+                <p className="font-mono font-bold text-slate-900 dark:text-white">{previewPayment.senderNumber || "—"}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                <p className="text-[10px] text-slate-500">সময়</p>
+                <p className="font-semibold text-slate-900 dark:text-white">{fmtDate(previewPayment.createdAt)}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-2.5">
+                <p className="text-[10px] text-slate-500">অবস্থা</p>
+                <p className="font-bold uppercase text-slate-900 dark:text-white">{previewPayment.status}</p>
+              </div>
+            </div>
+
+            {previewPayment.status === "pending" && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <textarea
+                  rows={2}
+                  placeholder="মার্চেন্টের জন্য নোট / বাতিল করার কারণ (বাতিল করতে কারণ বাধ্যতামূলক)"
+                  value={notes[previewPayment.id] ?? ""}
+                  onChange={(e) => setNotes((prev) => ({ ...prev, [previewPayment.id]: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-200"
+                />
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder={previewPayment.requestedTokens ? `কয়েন (${previewPayment.requestedTokens})` : "কয়েন (ঐচ্ছিক)"}
+                    value={tokenGrants[previewPayment.id] ?? ""}
+                    onChange={(e) => setTokenGrants((prev) => ({ ...prev, [previewPayment.id]: e.target.value }))}
+                    className="w-36 px-3 py-2 rounded-lg bg-white dark:bg-slate-950 border border-indigo-300 dark:border-indigo-700 text-xs font-mono text-slate-900 dark:text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyId === previewPayment.id}
+                    onClick={() => void decide(previewPayment.id, "approved")}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    ✓ অনুমোদন ও চালু
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === previewPayment.id}
+                    onClick={() => void decide(previewPayment.id, "rejected")}
+                    className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    ✕ প্রত্যাখ্যান
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

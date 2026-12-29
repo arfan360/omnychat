@@ -11,10 +11,11 @@ export interface AssistantSpeechRefs {
   audio: HTMLAudioElement | null;
   objectUrl: string | null;
   utterance: SpeechSynthesisUtterance | null;
+  abortController: AbortController | null;
 }
 
 export function createSpeechRefs(): AssistantSpeechRefs {
-  return { audio: null, objectUrl: null, utterance: null };
+  return { audio: null, objectUrl: null, utterance: null, abortController: null };
 }
 
 export function stripMarkdownForSpeech(text: string): string {
@@ -27,6 +28,14 @@ export function stripMarkdownForSpeech(text: string): string {
 }
 
 export function stopAssistantSpeech(refs: AssistantSpeechRefs) {
+  try {
+    if (refs.abortController) {
+      refs.abortController.abort();
+      refs.abortController = null;
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
   try {
     if (refs.audio) {
       refs.audio.pause();
@@ -50,41 +59,152 @@ export function stopAssistantSpeech(refs: AssistantSpeechRefs) {
   refs.utterance = null;
 }
 
+function truncateAtWordBoundary(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  const sliced = text.slice(0, maxLen);
+  const lastStop = Math.max(sliced.lastIndexOf("।"), sliced.lastIndexOf("."), sliced.lastIndexOf("?"), sliced.lastIndexOf("!"));
+  if (lastStop > maxLen * 0.55) return sliced.slice(0, lastStop + 1).trim();
+  const lastSpace = sliced.lastIndexOf(" ");
+  return (lastSpace > maxLen * 0.5 ? sliced.slice(0, lastSpace) : sliced).trim();
+}
+
+export {
+  SITE_MAP,
+  detectSpeechLocale,
+  isCapabilityQuestion,
+  hasOpenIntent,
+  extractSearchQuery,
+  detectPcQuickAction,
+  verifyAiPcAction,
+  type PcQuickAction,
+  type SiteEntry,
+} from "./pc-intent";
+
+import { detectSpeechLocale } from "./pc-intent";
+
+export type VoiceGender = "male" | "female";
+
+const VOICE_GENDER_STORAGE_KEY = "omnichat_voice_gender_v1";
+
+export function getSavedVoiceGender(): VoiceGender {
+  if (typeof window === "undefined") return "male";
+  try {
+    const val = window.localStorage.getItem(VOICE_GENDER_STORAGE_KEY);
+    return val === "female" ? "female" : "male";
+  } catch {
+    return "male";
+  }
+}
+
+export function saveVoiceGender(gender: VoiceGender) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(VOICE_GENDER_STORAGE_KEY, gender);
+    window.dispatchEvent(new CustomEvent("omnichat:voice-gender-changed", { detail: gender }));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function speakAssistantReply(
   rawText: string,
-  locale: "bn" | "en",
+  locale: string,
   refs: AssistantSpeechRefs,
   onStart?: () => void,
-  onEnd?: () => void
+  onEnd?: () => void,
+  voiceGender?: VoiceGender
 ): Promise<void> {
-  const cleanText = stripMarkdownForSpeech(rawText).slice(0, 600);
+  const cleanText = truncateAtWordBoundary(stripMarkdownForSpeech(rawText), 700);
   if (!cleanText) {
     onEnd?.();
     return;
   }
 
+  const gender: VoiceGender = voiceGender || getSavedVoiceGender();
+  const isMale = gender === "male";
+  const resolvedLang = detectSpeechLocale(cleanText, locale || "en");
+  const voiceByLang: Record<string, string> = {
+    bn: isMale ? "bn-BD-PradeepNeural" : "bn-BD-NabanitaNeural",
+    hi: isMale ? "hi-IN-MadhurNeural" : "hi-IN-SwaraNeural",
+    ar: isMale ? "ar-EG-ShakirNeural" : "ar-EG-SalmaNeural",
+    ur: isMale ? "ur-PK-AsadNeural" : "ur-PK-UzmaNeural",
+    zh: isMale ? "zh-CN-YunxiNeural" : "zh-CN-XiaoxiaoNeural",
+    ja: isMale ? "ja-JP-KeitaNeural" : "ja-JP-NanamiNeural",
+    ko: isMale ? "ko-KR-InJoonNeural" : "ko-KR-SunHiNeural",
+    ru: isMale ? "ru-RU-DmitryNeural" : "ru-RU-SvetlanaNeural",
+    ta: isMale ? "ta-IN-ValluvarNeural" : "ta-IN-PallaviNeural",
+    th: isMale ? "th-TH-NiwatNeural" : "th-TH-PremwadeeNeural",
+    en: isMale ? "en-US-GuyNeural" : "en-US-AriaNeural",
+  };
+  const bcp47ByLang: Record<string, string> = {
+    bn: "bn-BD",
+    hi: "hi-IN",
+    ar: "ar-SA",
+    ur: "ur-PK",
+    zh: "zh-CN",
+    ja: "ja-JP",
+    ko: "ko-KR",
+    ru: "ru-RU",
+    ta: "ta-IN",
+    th: "th-TH",
+    en: "en-US",
+  };
+
   stopAssistantSpeech(refs);
+  const controller = new AbortController();
+  refs.abortController = controller;
   onStart?.();
 
-  // 1. Try natural neural TTS via /api/voice/synthesize (fast 1.8s timeout so replies speak almost immediately!)
+  // 1. Try natural neural TTS via /api/voice/synthesize (7s timeout)
+  let timedOut = false;
+  let abortedByStop = false;
   try {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 1800);
+    const timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 7000);
     const res = await fetch("/api/voice/synthesize", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         text: cleanText,
-        voiceId: locale === "bn" ? "bn-BD-PradeepNeural" : "en-US-AriaNeural",
+        voiceId: voiceByLang[resolvedLang] || (isMale ? "en-US-GuyNeural" : "en-US-AriaNeural"),
+        lang: resolvedLang,
+        gender,
       }),
       signal: controller.signal,
-    }).finally(() => window.clearTimeout(timer));
+    }).finally(() => {
+      window.clearTimeout(timer);
+      if (refs.abortController === controller) refs.abortController = null;
+    });
+
+    if (controller.signal.aborted && !timedOut) {
+      abortedByStop = true;
+      onEnd?.();
+      return;
+    }
 
     const contentType = res.headers.get("content-type") || "";
+    const ttsProvider = (res.headers.get("x-tts-provider") || "").toLowerCase();
     if (res.ok && (contentType.includes("audio") || contentType.includes("mpeg"))) {
       const blob = await res.blob();
+      if (controller.signal.aborted) {
+        onEnd?.();
+        return;
+      }
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
+      // Google Translate TTS only ships a female voice — apply a gentle, natural lower pitch shift when user selected Male
+      if (ttsProvider === "google" && isMale) {
+        try {
+          (audio as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }).preservesPitch = false;
+          (audio as HTMLAudioElement & { mozPreservesPitch?: boolean }).mozPreservesPitch = false;
+          (audio as HTMLAudioElement & { webkitPreservesPitch?: boolean }).webkitPreservesPitch = false;
+          audio.playbackRate = 0.87;
+        } catch {
+          // Ignore pitch tuning errors
+        }
+      }
       refs.audio = audio;
       refs.objectUrl = url;
 
@@ -106,23 +226,52 @@ export async function speakAssistantReply(
       });
       return;
     }
-  } catch {
+  } catch (err) {
+    if (refs.abortController === controller) refs.abortController = null;
+    if ((err as { name?: string })?.name === "AbortError" && !timedOut) {
+      abortedByStop = true;
+      onEnd?.();
+      return;
+    }
     // Fall back to browser speechSynthesis
+  }
+
+  // If caller explicitly stopped speech while TTS fetch was in flight, do NOT play fallback!
+  if (abortedByStop) {
+    onEnd?.();
+    return;
   }
 
   // 2. Fallback: Browser Web Speech Synthesis
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {
       const utterance = new SpeechSynthesisUtterance(cleanText);
-      utterance.lang = locale === "bn" ? "bn-BD" : "en-US";
+      const targetLang = bcp47ByLang[resolvedLang] || "en-US";
+      utterance.lang = targetLang;
       utterance.rate = 1.02;
+      const voices = window.speechSynthesis.getVoices?.() ?? [];
+      const langVoices = voices.filter((v) => v.lang.toLowerCase().startsWith(resolvedLang));
+      const genderHint = isMale
+        ? /(male|pradeep|guy|david|mark|daniel|madhur|shakir|asad|man|boy)/i
+        : /(female|nabanita|aria|zira|jenny|swara|salma|uzma|woman|girl)/i;
+      const matchedVoice =
+        langVoices.find((v) => genderHint.test(v.name)) ||
+        voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
+        langVoices[0];
+      if (matchedVoice) utterance.voice = matchedVoice;
+      utterance.pitch = isMale ? 0.85 : 1.05;
       refs.utterance = utterance;
 
       await new Promise<void>((resolve) => {
         let settled = false;
+        let safetyTimer: number | null = null;
         const finish = () => {
           if (settled) return;
           settled = true;
+          if (safetyTimer !== null) {
+            window.clearTimeout(safetyTimer);
+            safetyTimer = null;
+          }
           if (refs.utterance === utterance) refs.utterance = null;
           onEnd?.();
           resolve();
@@ -130,7 +279,7 @@ export async function speakAssistantReply(
         utterance.onend = finish;
         utterance.onerror = finish;
         // Safety timeout so recognition never gets stuck paused
-        window.setTimeout(finish, Math.max(4000, cleanText.length * 110));
+        safetyTimer = window.setTimeout(finish, Math.max(4000, cleanText.length * 110));
         window.speechSynthesis.speak(utterance);
       });
       return;
@@ -198,99 +347,4 @@ export function detectHideCommand(text: string): boolean {
   return /(লুকি(?:য়ে|য়ে)\s*(যাও|থাকো|রাখো)|হাইড\s*(হও|করো|রাখো|যাও)|স্ক্রিন\s*থেকে\s*যাও|hide\s*(yourself|assistant|window|widget))/i.test(
     text.trim()
   );
-}
-
-export interface PcQuickAction {
-  taskType: "screenshot" | "open_url" | "browser_task";
-  command: string;
-  replyBn: string;
-  replyEn: string;
-}
-
-const SITE_MAP: Array<{ pattern: RegExp; url: string; labelBn: string; labelEn: string }> = [
-  { pattern: /(youtube|ইউটিউব)/i, url: "https://www.youtube.com", labelBn: "YouTube", labelEn: "YouTube" },
-  { pattern: /(facebook|ফেসবুক)/i, url: "https://www.facebook.com", labelBn: "Facebook", labelEn: "Facebook" },
-  { pattern: /(gmail|জিমেইল)/i, url: "https://mail.google.com", labelBn: "Gmail", labelEn: "Gmail" },
-  { pattern: /(google|গুগল)/i, url: "https://www.google.com", labelBn: "Google", labelEn: "Google" },
-];
-
-export function detectPcQuickAction(text: string): PcQuickAction | null {
-  const clean = text.trim();
-  if (/(স্ক্রিনশট|screenshot|screen\s*shot|পিসির\s*স্ক্রিন)/i.test(clean)) {
-    return {
-      taskType: "screenshot",
-      command: "Capture 720p JPEG PC screenshot",
-      replyBn: "জি ভাই, পিসি থেকে স্ক্রিনশট নেওয়ার কমান্ড পাঠিয়ে দিয়েছি।",
-      replyEn: "Got it, sending a screenshot command to your PC.",
-    };
-  }
-
-  const wantsOpen = /(খোলো|খুলে\s*দাও|ওপেন|open|launch)/i.test(clean);
-  if (wantsOpen) {
-    const urlMatch = clean.match(/https?:\/\/\S+/i);
-    if (urlMatch) {
-      return {
-        taskType: "open_url",
-        command: urlMatch[0],
-        replyBn: "জি ভাই, পিসিতে লিংকটি খোলার কমান্ড পাঠিয়েছি।",
-        replyEn: "Opening that link on your PC.",
-      };
-    }
-
-    for (const site of SITE_MAP) {
-      if (site.pattern.test(clean)) {
-        return {
-          taskType: "open_url",
-          command: site.url,
-          replyBn: `জি ভাই, পিসিতে ${site.labelBn} খোলার কমান্ড পাঠিয়ে দিয়েছি।`,
-          replyEn: `Opening ${site.labelEn} on your PC.`,
-        };
-      }
-    }
-
-    const apps: Array<{ re: RegExp; cmd: string; nameBn: string; nameEn: string }> = [
-      { re: /(নোটপ্যাড|notepad)/i, cmd: "open_app:notepad", nameBn: "Notepad", nameEn: "Notepad" },
-      { re: /(ক্যালকুলেটর|calculator|calc)/i, cmd: "open_app:calc", nameBn: "Calculator", nameEn: "Calculator" },
-      { re: /(ক্রোম|chrome)/i, cmd: "open_app:chrome", nameBn: "Chrome", nameEn: "Chrome" },
-      { re: /(এজ|edge)/i, cmd: "open_app:edge", nameBn: "Edge", nameEn: "Edge" },
-      { re: /(ফাইল|এক্সপ্লোরার|explorer|folder)/i, cmd: "open_app:explorer", nameBn: "File Explorer", nameEn: "File Explorer" },
-    ];
-    for (const app of apps) {
-      if (app.re.test(clean)) {
-        return {
-          taskType: "browser_task",
-          command: app.cmd,
-          replyBn: `জি ভাই, পিসিতে ${app.nameBn} খোলার কমান্ড পাঠিয়েছি।`,
-          replyEn: `Launching ${app.nameEn} on your PC.`,
-        };
-      }
-    }
-  }
-
-  if (/(ভলিউম\s*বাড়া|সাউন্ড\s*বাড়া|volume\s*up)/i.test(clean)) {
-    return {
-      taskType: "browser_task",
-      command: "volume:up",
-      replyBn: "জি ভাই, পিসির সাউন্ড বাড়াচ্ছি।",
-      replyEn: "Turning PC volume up.",
-    };
-  }
-  if (/(ভলিউম\s*কমা|সাউন্ড\s*কমা|volume\s*down)/i.test(clean)) {
-    return {
-      taskType: "browser_task",
-      command: "volume:down",
-      replyBn: "জি ভাই, পিসির সাউন্ড কমাচ্ছি।",
-      replyEn: "Turning PC volume down.",
-    };
-  }
-  if (/(পিসি\s*মিউট|সাউন্ড\s*মিউট|mute\s*pc)/i.test(clean)) {
-    return {
-      taskType: "browser_task",
-      command: "volume:mute",
-      replyBn: "জি ভাই, পিসির সাউন্ড মিউট/আনমিউট করছি।",
-      replyEn: "Toggling PC mute.",
-    };
-  }
-
-  return null;
 }

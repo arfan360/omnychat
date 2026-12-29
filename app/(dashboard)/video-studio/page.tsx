@@ -394,7 +394,7 @@ export default function VideoStudioPage() {
             disabled={creating}
             className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold disabled:opacity-50 cursor-pointer"
           >
-            {creating ? "জব ও AI স্ক্রিপ্ট তৈরি হচ্ছে…" : "✨ ভিডিও স্টুডিও জব তৈরি করুন"}
+            {creating ? "জব ও AI স্ক্রিপ্ট তৈরি হচ্ছে…" : "ভিডিও স্টুডিও জব তৈরি করুন"}
           </button>
         </form>
 

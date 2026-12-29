@@ -43,6 +43,7 @@ export async function GET(req: NextRequest) {
       paymentMethod: subscriptionPayments.paymentMethod,
       senderNumber: subscriptionPayments.senderNumber,
       trxId: subscriptionPayments.trxId,
+      receiptDataUrl: subscriptionPayments.receiptDataUrl,
       status: subscriptionPayments.status,
       adminNote: subscriptionPayments.adminNote,
       decidedByEmail: subscriptionPayments.decidedByEmail,

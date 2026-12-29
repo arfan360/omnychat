@@ -32,12 +32,14 @@ export function stripAIThinkingAndMeta(text: string): string {
     cleaned = refineMatch[1];
   }
 
-  // 3. Remove inline English deliberation / meta-reasoning blocks:
-  // e.g. "The input was cut off or wait, I need to keep it within 1-2 concise sentences..."
-  cleaned = cleaned.replace(
-    /\b(?:the\s+input\s+was|wait[,.]?|i\s+need\s+to|i\s+should|let\s+me|thinking|let'?s\s+refine)[\s\S]*?(?:(?=[ঁ-ঢ়])|$)/gi,
-    " "
-  );
+  // 3. Remove leaked English meta-deliberation ONLY when it precedes Bengali text
+  //    (never delete normal English customer replies like "Let me check your order status!").
+  if (/[\u0980-\u09FF]/.test(cleaned)) {
+    cleaned = cleaned.replace(
+      /^(?:the\s+input\s+was|wait[,.]?|i\s+need\s+to\s+keep|i\s+should\s+respond|let\s+me\s+respond|thinking:|let'?s\s+refine)[\s\S]*?(?=[\u0980-\u09FF])/i,
+      " "
+    );
+  }
 
   // 4. Clean leading/trailing quotes and colons left by quotation or self-prompting
   cleaned = cleaned.replace(/^[\s"':”’]+/, "");
@@ -51,36 +53,55 @@ export function stripAIThinkingAndMeta(text: string): string {
 
 /**
  * Deduplicates repeated sentences (consecutive or identical sentences in response).
+ * Preserves URLs (including `?ws=...` query params!) and line breaks cleanly.
  */
 export function deduplicateSentences(text: string): string {
   if (!text) return "";
 
-  // Split into sentences using common punctuation: । , ? , ! , \n
-  const rawParts = text.split(/([।?!]+|\n+)/);
-  const result: string[] = [];
+  // Protect URLs so `?`, `.`, `&` inside query strings are never split or mangled!
+  const protectedUrls: string[] = [];
+  const shielded = text.replace(/https?:\/\/[^\s<>)]+/gi, (url) => {
+    const idx = protectedUrls.length;
+    protectedUrls.push(url);
+    return `__OMNICHAT_URL_${idx}__`;
+  });
+
+  const lines = shielded.split(/\n+/);
   const seen = new Set<string>();
+  const keptLines: string[] = [];
 
-  for (let i = 0; i < rawParts.length; i += 2) {
-    const sentence = rawParts[i]?.trim();
-    const punct = rawParts[i + 1]?.trim() || "।";
+  for (const rawLine of lines) {
+    const trimmedLine = rawLine.trim();
+    if (!trimmedLine) continue;
 
-    if (!sentence) continue;
+    // Split inside a line by sentence terminators only
+    const parts = trimmedLine.split(/([।?!]+)/);
+    const lineOut: string[] = [];
 
-    // Normalized sentence for fuzzy matching (remove all punctuation, spaces, quotes)
-    const norm = sentence.replace(/[\u0964\u0965.?!,"'“”‘’\s]/g, "").toLowerCase();
+    for (let i = 0; i < parts.length; i += 2) {
+      const sentence = parts[i]?.trim();
+      const punct = parts[i + 1] ?? "";
+      if (!sentence) continue;
 
-    // If sentence is substantial (> 4 chars), skip if already spoken
-    if (norm.length > 4) {
-      if (seen.has(norm)) {
-        continue;
+      const norm = sentence.replace(/[\u0964\u0965.?!,"'“”‘’:\s]/g, "").toLowerCase();
+      if (norm.length > 4) {
+        if (seen.has(norm)) continue;
+        seen.add(norm);
       }
-      seen.add(norm);
+
+      const endsWithColonOrStop = /[:;,।?!]$/.test(sentence);
+      const finalPunct = punct ? (punct.includes("?") ? "?" : punct.includes("!") ? "!" : "।") : endsWithColonOrStop ? "" : "";
+      lineOut.push(sentence + finalPunct);
     }
 
-    result.push(sentence + (punct.includes("?") ? "?" : punct.includes("!") ? "!" : "।"));
+    if (lineOut.length > 0) {
+      keptLines.push(lineOut.join(" ").replace(/\s+([।?!])/g, "$1").trim());
+    }
   }
 
-  return result.join(" ").replace(/\s+([।?!])/g, "$1").replace(/\s{2,}/g, " ").trim();
+  let restored = keptLines.join("\n").replace(/[ \t]{2,}/g, " ").trim();
+  restored = restored.replace(/__OMNICHAT_URL_(\d+)__/g, (_, i) => protectedUrls[Number(i)] ?? "");
+  return restored;
 }
 
 /**

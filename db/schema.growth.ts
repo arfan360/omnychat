@@ -43,6 +43,7 @@ export const subscriptionPayments = pgTable("subscription_payments", {
   paymentMethod: text("payment_method").notNull().default("bkash"), // bkash | nagad | rocket | bank | sslcommerz | stripe
   senderNumber: text("sender_number"),
   trxId: text("trx_id").notNull(),
+  receiptDataUrl: text("receipt_data_url"),
   idempotencyKey: text("idempotency_key").notNull(),
   status: text("status").notNull().default("pending"), // pending | approved | rejected
   requestedTokens: integer("requested_tokens"),

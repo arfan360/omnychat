@@ -158,50 +158,12 @@ export async function processMessageJob(job: MessageProcessingJob) {
       }).catch(() => {});
     }
 
-    const dispatchedCards: Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }> = [];
-    let quickReplySpec: { promptText: string; options: string[] } | null = null;
-    let orderConfirmationNote = "";
-    const extraToolNotes: string[] = [];
-
-    for (const call of toolCalls) {
-      const outcome = await dispatchToolCall(job.workspaceId, job.conversationId, call);
-      if (call.name === "create_order" && outcome && typeof outcome === "object" && "orderNumber" in outcome) {
-        const ord = outcome as {
-          orderNumber: string;
-          totalAmount: number;
-          trackingUrl: string;
-          riskMessage?: string;
-        };
-        const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/$/, "");
-        const fullTrackUrl = appUrl ? `${appUrl}${ord.trackingUrl}` : ord.trackingUrl;
-        orderConfirmationNote =
-          `\n\n✅ অর্ডার কনফার্ম হয়েছে!\n` +
-          `অর্ডার কোড: ${ord.orderNumber}\n` +
-          `মোট বিল: ৳${ord.totalAmount}\n` +
-          `ট্র্যাকিং লিংক: ${fullTrackUrl}` +
-          (ord.riskMessage ? `\n⚠️ ${ord.riskMessage}` : "");
-      } else if (call.name === "track_order" && outcome && typeof outcome === "object") {
-        const tr = outcome as { found?: boolean; orderNumber?: string; status?: string; liveCourierStatus?: string; trackingCode?: string; message?: string };
-        if (tr.found && tr.orderNumber) {
-          extraToolNotes.push(
-            `📦 অর্ডার #${tr.orderNumber} স্ট্যাটাস: ${tr.liveCourierStatus || tr.status || "pending"}` +
-              (tr.trackingCode ? ` (ট্র্যাকিং: ${tr.trackingCode})` : "")
-          );
-        } else if (tr.message) {
-          extraToolNotes.push(tr.message);
-        }
-      } else if (call.name === "apply_coupon" && outcome && typeof outcome === "object") {
-        const cp = outcome as { valid?: boolean; message?: string; code?: string; discount?: number };
-        if (cp.message) extraToolNotes.push(cp.message);
-        else if (cp.valid && cp.code) extraToolNotes.push(`🎟️ কুপন ${cp.code} প্রযোজ্য (ছাড়: ৳${cp.discount ?? 0})`);
-      } else if (call.name === "send_product_cards" && Array.isArray(outcome)) {
-        dispatchedCards.push(
-          ...(outcome as Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }>)
-        );
-      } else if (call.name === "send_size_buttons" && outcome && typeof outcome === "object" && "options" in outcome) {
-        quickReplySpec = outcome as { promptText: string; options: string[] };
-      }
-    }
+    const {
+      extraToolNotes,
+      orderConfirmationNote,
+      dispatchedCards,
+      quickReplySpec,
+    } = await executeAndFormatAiToolCalls(job.workspaceId, job.conversationId, toolCalls);
 
     const extraNotesText = extraToolNotes.length > 0 ? `\n\n${extraToolNotes.join("\n")}` : "";
     const finalReply = `${reply}${extraNotesText}${orderConfirmationNote}`.trim();
@@ -313,6 +275,114 @@ export async function processMessageJob(job: MessageProcessingJob) {
     });
     throw err;
   }
+}
+
+export interface DispatchedToolSummary {
+  extraToolNotes: string[];
+  orderConfirmationNote: string;
+  orderNumber?: string;
+  trackingUrl?: string;
+  dispatchedCards: Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }>;
+  quickReplySpec: { promptText: string; options: string[] } | null;
+}
+
+/**
+ * Shared AI tool execution + Bengali customer-facing formatting helper.
+ * Used by BOTH social channel queue jobs (FB/WA/IG/TG) AND Website Chat Widget
+ * so orders, coupons, tracking, product cards, and quick replies work identically everywhere!
+ */
+export async function executeAndFormatAiToolCalls(
+  workspaceId: string,
+  conversationId: string,
+  toolCalls: Array<{ name: string; arguments: Record<string, unknown> }>
+): Promise<DispatchedToolSummary> {
+  const dispatchedCards: Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }> = [];
+  let quickReplySpec: { promptText: string; options: string[] } | null = null;
+  let orderConfirmationNote = "";
+  let orderNumber: string | undefined;
+  let trackingUrl: string | undefined;
+  const extraToolNotes: string[] = [];
+
+  for (const call of toolCalls) {
+    const outcome = await dispatchToolCall(workspaceId, conversationId, call);
+    if (call.name === "create_order" && outcome && typeof outcome === "object") {
+      if ("orderNumber" in outcome) {
+        const ord = outcome as {
+          orderNumber: string;
+          totalAmount: number;
+          trackingUrl: string;
+          riskMessage?: string;
+          couponError?: string | null;
+        };
+        const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/$/, "");
+        const fullTrackUrl = appUrl ? `${appUrl}${ord.trackingUrl}` : ord.trackingUrl;
+        orderNumber = ord.orderNumber;
+        trackingUrl = fullTrackUrl;
+        orderConfirmationNote =
+          `\n\n✅ অর্ডার কনফার্ম হয়েছে!\n` +
+          `অর্ডার কোড: ${ord.orderNumber}\n` +
+          `মোট বিল: ৳${ord.totalAmount}\n` +
+          `ট্র্যাকিং লিংক: ${fullTrackUrl}` +
+          (ord.couponError ? `\nℹ️ কুপন নোট: ${ord.couponError}` : "") +
+          (ord.riskMessage ? `\n⚠️ ${ord.riskMessage}` : "");
+      } else if ("ok" in outcome && outcome.ok === false && "error" in outcome) {
+        extraToolNotes.push(`⚠️ অর্ডারটি সম্পন্ন করা যায়নি: ${String(outcome.error)}`);
+      }
+    } else if (call.name === "track_order") {
+      if (outcome && typeof outcome === "object" && "order" in outcome && outcome.order) {
+        const tr = outcome as {
+          order: {
+            orderNumber: string;
+            status: string;
+            courierTrackingCode?: string | null;
+            totalAmount?: string | number;
+            estimatedDeliveryDate?: string | null;
+          };
+          liveCourierStatus?: string | null;
+        };
+        const statusLabelMap: Record<string, string> = {
+          pending: "অর্ডার গ্রহণ করা হয়েছে (Pending)",
+          on_hold: "যাচাইয়ের অপেক্ষায় (On Hold)",
+          approved: "অনুমোদিত (Approved)",
+          processing: "প্যাকিং চলছে (Processing)",
+          ready_to_ship: "পাঠানোর জন্য প্রস্তুত",
+          in_transit: "কুরিয়ারে ট্রানজিটে আছে",
+          delivered: "ডেলিভারি সম্পন্ন",
+          cancelled: "বাতিল করা হয়েছে",
+          returned: "রিটার্ন হয়েছে",
+          flagged: "রিভিউয়ের অপেক্ষায়",
+        };
+        const statusText =
+          tr.liveCourierStatus || statusLabelMap[tr.order.status] || tr.order.status || "pending";
+        extraToolNotes.push(
+          `📦 অর্ডার #${tr.order.orderNumber} স্ট্যাটাস: ${statusText}` +
+            (tr.order.courierTrackingCode ? `\nট্র্যাকিং কোড: ${tr.order.courierTrackingCode}` : "") +
+            (tr.order.estimatedDeliveryDate ? `\nসম্ভাব্য ডেলিভারি: ${tr.order.estimatedDeliveryDate}` : "")
+        );
+      } else {
+        extraToolNotes.push("এই অর্ডার নম্বর বা ফোন নম্বরে কোনো অর্ডার পাওয়া যায়নি। সঠিক নম্বর দিয়ে আবার চেষ্টা করুন।");
+      }
+    } else if (call.name === "apply_coupon" && outcome && typeof outcome === "object") {
+      const cp = outcome as { valid?: boolean; message?: string; code?: string; discount?: number };
+      if (cp.message) extraToolNotes.push(cp.message);
+      else if (cp.valid && cp.code) extraToolNotes.push(`🎟️ কুপন ${cp.code} প্রযোজ্য (ছাড়: ৳${cp.discount ?? 0})`);
+    } else if (call.name === "send_product_cards" && Array.isArray(outcome)) {
+      dispatchedCards.push(
+        ...(outcome as Array<{ title: string; subtitle: string; imageUrl?: string; productUrl?: string }>)
+      );
+    } else if (call.name === "send_size_buttons" && outcome && typeof outcome === "object" && "options" in outcome) {
+      quickReplySpec = outcome as { promptText: string; options: string[] };
+    }
+  }
+
+  return {
+    extraToolNotes,
+    orderConfirmationNote,
+    orderNumber,
+    trackingUrl,
+    dispatchedCards,
+    quickReplySpec,
+  };
 }
 
 async function dispatchToolCall(
@@ -431,29 +501,47 @@ async function dispatchToolCall(
         .limit(60);
 
       const resolvedItems = rawItems.map((it) => {
+        const isUuid = typeof it.productId === "string" && /^[0-9a-f-]{36}$/i.test(it.productId.trim());
+        const itemNameLow = String(it.productName || "").trim().toLowerCase();
         const matched =
-          (it.productId && wsProds.find((p) => p.id === it.productId)) ||
-          wsProds.find((p) => p.name.toLowerCase().includes(String(it.productName || "").toLowerCase()));
+          (isUuid && wsProds.find((p) => p.id === it.productId!.trim())) ||
+          (itemNameLow
+            ? wsProds.find((p) => {
+                const pn = p.name.toLowerCase();
+                return pn.includes(itemNameLow) || itemNameLow.includes(pn);
+              })
+            : undefined);
         return {
           ...it,
-          productId: matched?.id ?? it.productId,
+          // Never pass a non-UUID string from LLM straight into Postgres uuid column
+          productId: matched?.id ?? (isUuid ? it.productId!.trim() : undefined),
           productImage: matched && Array.isArray(matched.images) ? matched.images[0] : undefined,
         };
       });
 
-      const phone = String(args.customerPhone || "");
+      const phone = String(args.customerPhone || "").trim();
+      const city = args.deliveryCity ? String(args.deliveryCity).trim() : "Dhaka";
+      const isOutsideDhaka = /outside|বাইরে|চট্টগ্রাম|সিলেট|রাজশাহী|খুলনা|বরিশাল|রংপুর|ময়মনসিংহ|ময়মনসিংহ|কুমিল্লা|গাজীপুর/i.test(city);
+      const feeNum =
+        args.deliveryFee !== undefined && args.deliveryFee !== null && Number.isFinite(Number(args.deliveryFee))
+          ? Math.max(0, Number(args.deliveryFee))
+          : isOutsideDhaka
+          ? 130
+          : 70;
+
       const result = await createDirectOrder({
         workspaceId,
         conversationId,
         contactId: convInfo?.contactId,
         channelType: convInfo?.channelType || "facebook",
-        customerName: String(args.customerName || "Customer"),
+        customerName: String(args.customerName || "Customer").trim(),
         customerPhone: phone,
-        deliveryAddress: String(args.deliveryAddress || ""),
-        deliveryCity: args.deliveryCity ? String(args.deliveryCity) : "Dhaka",
+        deliveryAddress: String(args.deliveryAddress || "").trim(),
+        deliveryCity: city || "Dhaka",
         items: resolvedItems,
         couponCode: args.couponCode ? String(args.couponCode) : undefined,
-        deliveryFee: args.deliveryFee ? Number(args.deliveryFee) : 70,
+        deliveryFee: feeNum,
+        strictDbPrices: true,
       });
 
       // Check Partial COD risk rule cleanly
@@ -475,7 +563,17 @@ async function dispatchToolCall(
       });
       return { ...result, riskMessage };
     } catch (e) {
-      console.error("Order tool execution error:", e);
+      const errMsg = e instanceof Error ? e.message : String(e);
+      console.error("Order tool execution error:", errMsg);
+      await db.insert(aiActivityLog).values({
+        workspaceId,
+        conversationId,
+        actionLabel: `অর্ডার তৈরি ব্যর্থ`,
+        toolName: "create_order",
+        status: "failed",
+        detail: { error: errMsg },
+      }).catch(() => {});
+      return { ok: false, error: errMsg };
     }
   }
 

@@ -117,6 +117,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true, ...res });
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    const msg = err instanceof Error ? err.message : String(err);
+    const isClientError = /not found|স্টকে পর্যাপ্ত|Invalid unit price|Invalid/i.test(msg);
+    const status = /স্টকে পর্যাপ্ত/i.test(msg) ? 409 : isClientError ? 400 : 500;
+    return NextResponse.json({ error: msg }, { status });
   }
 }

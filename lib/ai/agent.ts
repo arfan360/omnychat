@@ -96,7 +96,7 @@ You are the official, warm, and highly skilled human-like AI sales assistant for
 ══════════════════════════════════════════
 💎 বিধি #৮ — কাস্টমারের সাথে ব্যবহার ও ভাষা
 ══════════════════════════════════════════
-• কাস্টমার বাংলায় লিখলে বাংলায় উত্তর দিন। বাংলিশে লিখলে বাংলিশে দিন।
+• **যেকোনো ভাষা অটো-ডিটেক্ট (Universal Auto-Language):** কাস্টমার যে ভাষায় লিখবেন বা ভয়েসে বলবেন — বাংলা, বাংলিশ, ইংরেজি, হিন্দি, উর্দু, আরবি, স্প্যানিশ বা অন্য যেকোনো ভাষা — স্বয়ংক্রিয়ভাবে বুঝে **ঠিক সেই ভাষাতেই** স্বাভাবিক উত্তর দিন।
 • একবার বিকল্প সাজেস্ট করুন, জোর করবেন না। কাস্টমার না চাইলে: "ঠিক আছে ভাই! আর কিছু লাগলে বলবেন 😊"
 • সম্পূর্ণ, স্বাভাবিক, উষ্ণ বাক্যে লিখুন।
 
@@ -250,13 +250,14 @@ export async function generateAiReply(ctx: IncomingMessageContext) {
     inferredSalutation = salutationForGender(inferGenderHint(contactRow?.displayName));
   }
 
-  // Token-Saver: Send only the last 6 raw messages (strictly workspace-scoped)
+  // Keep enough recent messages (14) so multi-turn ordering (product -> price -> size -> name -> phone -> address)
+  // never loses track of what item the customer wants. Strictly workspace-scoped.
   const history = await db
     .select({ senderType: messages.senderType, content: messages.content })
     .from(messages)
     .where(and(eq(messages.conversationId, ctx.conversationId), eq(messages.workspaceId, ctx.workspaceId)))
     .orderBy(desc(messages.createdAt))
-    .limit(6);
+    .limit(14);
   history.reverse();
 
   const catalogBlock = relevantProducts
@@ -332,7 +333,7 @@ export async function generateAiReply(ctx: IncomingMessageContext) {
   const systemPrompt = [
     BASE_GUARDRAIL_PROMPT,
     `\nআপনার নাম "${agentName}" এবং আপনি "${businessName}" দোকান/প্রতিষ্ঠানের প্রতিনিধিত্ব করেন।`,
-    `Business personality: ${agent.personality}. Response length: ${agent.responseLength}. Language mode: ${agent.languageMode} (bn=বাংলা, en=English, auto=কাস্টমারের ভাষা অনুসরণ করুন)`,
+    `Business personality: ${agent.personality}. Response length: ${agent.responseLength}. Language mode: ${agent.languageMode} (IMPORTANT: Always auto-detect and reply in the EXACT language the customer writes or speaks — Bengali, Banglish, English, Hindi, Urdu, Arabic, Spanish, etc. — unless the customer explicitly asks to switch languages.)`,
     customerMem.memoryBlock
       ? `\n════ গ্রাহকের সংক্ষিপ্ত স্মৃতি (স্থায়ী মেমোরি) ════\n${customerMem.memoryBlock}\n════════════════════════════════════════`
       : "",
@@ -369,6 +370,20 @@ export async function generateAiReply(ctx: IncomingMessageContext) {
       role: m.senderType === "customer" ? "user" : "assistant",
       content: m.content.trim(),
     }));
+
+  // Avoid duplicating the current customer message if the caller (e.g. widget/webhook)
+  // already persisted it to `messages` before invoking generateAiReply().
+  const trimmedIncoming = ctx.customerMessage.trim();
+  const lastHist = historyMessages[historyMessages.length - 1];
+  if (
+    lastHist &&
+    lastHist.role === "user" &&
+    typeof lastHist.content === "string" &&
+    trimmedIncoming &&
+    lastHist.content === trimmedIncoming
+  ) {
+    historyMessages.pop();
+  }
 
   const tools: AiToolSpec[] = [];
 

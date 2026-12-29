@@ -34,7 +34,7 @@ async function updateAgent(formData: FormData) {
       humanTransferNumber: humanTransferNumber || null,
       updatedAt: new Date(),
     })
-    .where(eq(aiAgents.id, agentId));
+    .where(and(eq(aiAgents.id, agentId), eq(aiAgents.workspaceId, context.activeWorkspace.id)));
 
   revalidatePath("/agents");
 }
@@ -68,7 +68,7 @@ export default async function AgentsPage() {
   return (
     <div className="p-4 md:p-8 max-w-3xl mx-auto space-y-6">
       <div>
-        <h1 className="text-xl md:text-2xl font-bold text-neutral-900 dark:text-neutral-100 mb-1">AI Agents</h1>
+        <h1 className="text-xl md:text-2xl font-bold text-neutral-900 dark:text-neutral-100 mb-1">AI এজেন্ট সেটিংস</h1>
         <p className="text-sm text-neutral-500 dark:text-neutral-400">
           একটি সেন্ট্রাল AI এজেন্ট এই ওয়ার্কস্পেসের সকল কানেক্টেড চ্যানেল ও ভয়েস কলে একই সাথে কাজ করে।
         </p>
@@ -191,7 +191,7 @@ export default async function AgentsPage() {
 
           <label className="flex items-center gap-2 text-sm text-neutral-700 dark:text-neutral-300 pt-1">
             <input type="checkbox" name="allowActions" defaultChecked={agent.allowActions} />
-            Allow this agent to use connected-app tools (product/order lookups)
+            কানেক্টেড অ্যাপ টুল ব্যবহারের অনুমতি দিন (পণ্য/অর্ডার খোঁজা ও তৈরি)
           </label>
 
           <div className="flex items-center justify-between pt-2 border-t border-neutral-100 dark:border-neutral-800">
@@ -200,7 +200,7 @@ export default async function AgentsPage() {
             </p>
             <button type="submit" className="rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-sm font-semibold px-6 py-2.5 shadow-sm transition cursor-pointer flex items-center gap-2">
               <span>✓</span>
-              <span>Save Agent Settings</span>
+              <span>সেটিংস সেভ করুন</span>
             </button>
           </div>
         </form>

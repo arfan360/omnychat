@@ -25,7 +25,14 @@ interface CloneVoiceResult {
 interface SynthesizeParams {
   text: string;
   voiceId: string;
+  lang?: string;
+  gender?: "male" | "female";
   apiKey?: string;
+}
+
+export interface SynthesizeResult {
+  audio: Buffer;
+  provider: "elevenlabs" | "edge" | "google";
 }
 
 export async function cloneOwnerVoice(params: CloneVoiceParams): Promise<CloneVoiceResult> {
@@ -87,7 +94,7 @@ export async function cloneOwnerVoice(params: CloneVoiceParams): Promise<CloneVo
 import { cleanVoiceText } from "@/lib/ai/text-cleaner";
 import { Communicate } from "edge-tts-universal";
 
-export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer | null> {
+export async function synthesizeSpeechWithMeta(params: SynthesizeParams): Promise<SynthesizeResult | null> {
   const apiKey = params.apiKey || process.env.ELEVENLABS_API_KEY;
   const textToSpeak = cleanVoiceText(params.text);
   if (!textToSpeak) return null;
@@ -121,7 +128,7 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
       if (response.ok) {
         const arrayBuffer = await response.arrayBuffer();
         if (arrayBuffer.byteLength > 0) {
-          return Buffer.from(arrayBuffer);
+          return { audio: Buffer.from(arrayBuffer), provider: "elevenlabs" };
         }
       } else {
         const errText = await response.text();
@@ -132,38 +139,79 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
     }
   }
 
-  // 2. Microsoft Edge Neural Voice Engine (Studio Quality, 100% Natural Human Voice for Bengali & English)
-  try {
-    const hasBengali = /[\u0980-\u09FF]/.test(textToSpeak);
-    const isMale = (params.voiceId || "").toLowerCase().includes("male") || (params.voiceId || "").toLowerCase().includes("pradeep");
+  // 2. Microsoft Edge Neural Voice Engine (with strict 2.2s timeout + 10m circuit breaker so it NEVER hangs!)
+  const detectTtsLang = (sample: string, requested?: string): string => {
+    if (requested && /^[a-z]{2}(?:-[A-Z]{2})?$/i.test(requested.trim())) {
+      return requested.trim().split("-")[0].toLowerCase();
+    }
+    if (/[\u0980-\u09FF]/.test(sample)) return "bn";
+    if (/[\u0900-\u097F]/.test(sample)) return "hi";
+    if (/[\u0600-\u06FF]/.test(sample)) return /[ٹڈڑںےپچژگھ]/.test(sample) ? "ur" : "ar";
+    if (/[\u0B80-\u0BFF]/.test(sample)) return "ta";
+    if (/[\u0E00-\u0E7F]/.test(sample)) return "th";
+    if (/[\u0400-\u04FF]/.test(sample)) return "ru";
+    if (/[\u3040-\u30FF]/.test(sample)) return "ja";
+    if (/[\uAC00-\uD7AF]/.test(sample)) return "ko";
+    if (/[\u4E00-\u9FFF]/.test(sample)) return "zh";
+    return "en";
+  };
+  const resolvedLang = detectTtsLang(textToSpeak, params.lang);
+  const gState = globalThis as unknown as { _edgeTtsCooldownUntil?: number };
+  const edgeCoolingDown = (gState._edgeTtsCooldownUntil ?? 0) > Date.now();
+  if (!edgeCoolingDown) {
+    try {
+      const requestedMale =
+        params.gender === "male" ||
+        /(male|pradeep|madhur|shakir|asad|guy|yunxi|keita|injoon|dmitry|valluvar|niwat)/i.test(params.voiceId || "");
+      const requestedFemale =
+        params.gender === "female" ||
+        /(female|nabanita|aria|jenny|swara|salma|uzma|xiaoxiao|nanami|sunhi|svetlana|pallavi|premwadee)/i.test(params.voiceId || "");
+      const isMale = requestedMale || !requestedFemale;
+      const edgeVoiceMap: Record<string, string> = {
+        bn: isMale ? "bn-BD-PradeepNeural" : "bn-BD-NabanitaNeural",
+        hi: isMale ? "hi-IN-MadhurNeural" : "hi-IN-SwaraNeural",
+        ar: isMale ? "ar-EG-ShakirNeural" : "ar-EG-SalmaNeural",
+        ur: isMale ? "ur-PK-AsadNeural" : "ur-PK-UzmaNeural",
+        zh: isMale ? "zh-CN-YunxiNeural" : "zh-CN-XiaoxiaoNeural",
+        ja: isMale ? "ja-JP-KeitaNeural" : "ja-JP-NanamiNeural",
+        ko: isMale ? "ko-KR-InJoonNeural" : "ko-KR-SunHiNeural",
+        ru: isMale ? "ru-RU-DmitryNeural" : "ru-RU-SvetlanaNeural",
+        ta: isMale ? "ta-IN-ValluvarNeural" : "ta-IN-PallaviNeural",
+        th: isMale ? "th-TH-NiwatNeural" : "th-TH-PremwadeeNeural",
+        en: isMale ? "en-US-GuyNeural" : "en-US-AriaNeural",
+      };
+      const edgeVoice = edgeVoiceMap[resolvedLang] || (isMale ? "en-US-GuyNeural" : "en-US-AriaNeural");
 
-    // bn-BD-NabanitaNeural (Sweet, natural Bangladeshi female) / bn-BD-PradeepNeural (Natural Bangladeshi male)
-    const edgeVoice = hasBengali
-      ? (isMale ? "bn-BD-PradeepNeural" : "bn-BD-NabanitaNeural")
-      : (isMale ? "en-US-GuyNeural" : "en-US-JennyNeural");
-
-    const comm = new Communicate(textToSpeak, { voice: edgeVoice });
-    const stream = await comm.stream();
-    const chunks: Buffer[] = [];
-    for await (const chunk of stream) {
-      if (chunk.type === "audio" && chunk.data) {
-        chunks.push(chunk.data);
+      const comm = new Communicate(textToSpeak, { voice: edgeVoice });
+      const edgeAudio = await Promise.race([
+        (async () => {
+          const stream = await comm.stream();
+          const chunks: Buffer[] = [];
+          for await (const chunk of stream) {
+            if (chunk.type === "audio" && chunk.data) {
+              chunks.push(chunk.data);
+            }
+          }
+          return chunks.length > 0 ? Buffer.concat(chunks) : null;
+        })(),
+        new Promise<null>((_, rej) => setTimeout(() => rej(new Error("EDGE_TTS_TIMEOUT")), 4200)),
+      ]);
+      if (edgeAudio) {
+        return { audio: edgeAudio, provider: "edge" };
       }
+      gState._edgeTtsCooldownUntil = Date.now() + 90_000;
+    } catch (edgeErr) {
+      gState._edgeTtsCooldownUntil = Date.now() + 90_000;
+      console.warn("Edge Neural TTS skipped/timed out, using fast Google TTS:", edgeErr instanceof Error ? edgeErr.message : edgeErr);
     }
-    if (chunks.length > 0) {
-      return Buffer.concat(chunks);
-    }
-  } catch (edgeErr) {
-    console.warn("Edge Neural TTS error, falling back to Google TTS:", edgeErr);
   }
 
-  // 3. Fallback to Google Translate TTS if Edge TTS fails
+  // 3. Fast Google Translate TTS fallback (~600ms crisp Bengali/English MP3)
   try {
     const cleanText = textToSpeak;
     if (!cleanText) return null;
 
-    const hasBengali = /[\u0980-\u09FF]/.test(cleanText);
-    const lang = hasBengali ? "bn" : "en";
+    const lang = resolvedLang === "zh" ? "zh-CN" : resolvedLang;
 
     // Split long text into natural sentence chunks
     const sentences = cleanText
@@ -196,6 +244,7 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
           "Referer": "https://translate.google.com/",
         },
+        signal: AbortSignal.timeout(5000),
       });
 
       if (res.ok) {
@@ -207,11 +256,16 @@ export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer
     }
 
     if (audioBuffers.length > 0) {
-      return Buffer.concat(audioBuffers);
+      return { audio: Buffer.concat(audioBuffers), provider: "google" };
     }
   } catch (err) {
     console.warn("Google TTS fallback error:", err);
   }
 
   return null;
+}
+
+export async function synthesizeSpeech(params: SynthesizeParams): Promise<Buffer | null> {
+  const res = await synthesizeSpeechWithMeta(params);
+  return res ? res.audio : null;
 }

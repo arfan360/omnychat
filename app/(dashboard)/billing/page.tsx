@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { processComposerFiles, extractFilesFromDataTransfer } from "@/lib/ai/composer-attachments";
 
 interface Plan {
   id: string;
@@ -21,6 +22,7 @@ interface Payment {
   paymentMethod: string;
   senderNumber: string | null;
   trxId: string;
+  receiptDataUrl?: string | null;
   status: string;
   adminNote: string | null;
   createdAt: string;
@@ -128,6 +130,9 @@ export default function BillingPage() {
   const [paymentMethod, setPaymentMethod] = useState<"bkash" | "nagad" | "rocket" | "bank" | "sslcommerz" | "stripe">("bkash");
   const [senderNumber, setSenderNumber] = useState("");
   const [trxId, setTrxId] = useState("");
+  const [receiptDataUrl, setReceiptDataUrl] = useState<string | null>(null);
+  const [receiptName, setReceiptName] = useState<string | null>(null);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [sslBusy, setSslBusy] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -204,6 +209,23 @@ export default function BillingPage() {
 
   const activePlanObj = plans.find((p) => p.slug === currentPlan) ?? plans[0];
 
+  const handleReceiptFiles = async (files: File[]) => {
+    setReceiptError(null);
+    const imgFiles = files.filter((f) => f.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(f.name));
+    if (imgFiles.length === 0) {
+      setReceiptError("শুধুমাত্র ছবি (PNG/JPG/WebP) আপলোড বা পেস্ট করুন।");
+      return;
+    }
+    const res = await processComposerFiles([imgFiles[0]], true, 0);
+    const first = res.attachments[0];
+    if (first?.kind === "image" && first.dataUrl) {
+      setReceiptDataUrl(first.dataUrl);
+      setReceiptName(first.name);
+    } else if (res.error) {
+      setReceiptError(res.error);
+    }
+  };
+
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTarget) return;
@@ -220,6 +242,7 @@ export default function BillingPage() {
           paymentMethod,
           senderNumber: senderNumber.trim(),
           trxId: trxId.trim(),
+          ...(receiptDataUrl ? { receiptDataUrl } : {}),
           idempotencyKey,
         }),
       });
@@ -235,6 +258,9 @@ export default function BillingPage() {
       setSelectedTarget(null);
       setSenderNumber("");
       setTrxId("");
+      setReceiptDataUrl(null);
+      setReceiptName(null);
+      setReceiptError(null);
       await loadBilling();
     } catch (err) {
       setToast({ ok: false, msg: err instanceof Error ? err.message : "ত্রুটি হয়েছে।" });
@@ -509,6 +535,69 @@ export default function BillingPage() {
               </div>
             )}
 
+          {/* Payment Receipt / Screenshot Upload (Click OR Ctrl+V paste) */}
+          <div
+            onPaste={(e) => {
+              const files = extractFilesFromDataTransfer(e.clipboardData);
+              if (files.length > 0) {
+                e.preventDefault();
+                void handleReceiptFiles(files);
+              }
+            }}
+            className="rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 bg-slate-50/70 dark:bg-neutral-950/60 p-3 flex flex-wrap items-center justify-between gap-3"
+          >
+            {receiptDataUrl ? (
+              <div className="flex items-center gap-3 min-w-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={receiptDataUrl}
+                  alt="Payment receipt preview"
+                  className="w-14 h-14 rounded-lg object-cover border border-slate-200 dark:border-neutral-700 shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                    ✓ রসিদ সংযুক্ত: {receiptName || "receipt.jpg"}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReceiptDataUrl(null);
+                      setReceiptName(null);
+                      setReceiptError(null);
+                    }}
+                    className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                  >
+                    ✕ বাদ দিন
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-600 dark:text-neutral-300">
+                <p className="font-semibold">📸 পেমেন্ট রসিদ / স্ক্রিনশট (ঐচ্ছিক, দ্রুত যাচাইয়ের জন্য)</p>
+                <p className="text-[11px] text-slate-500 dark:text-neutral-400">
+                  ছবি আপলোড করুন অথবা স্ক্রিনশট কপি করে এখানে <span className="font-mono">Ctrl+V</span> চাপুন।
+                </p>
+              </div>
+            )}
+
+            <label className="px-3.5 py-2 rounded-xl bg-white dark:bg-neutral-900 border border-slate-300 dark:border-neutral-700 hover:border-blue-500 text-xs font-semibold text-slate-800 dark:text-neutral-100 cursor-pointer transition shrink-0 touch-manipulation select-none">
+              {receiptDataUrl ? "🔄 পরিবর্তন করুন" : "🖼️ ছবি আপলোড"}
+              <input
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={(e) => {
+                  const list = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = "";
+                  if (list.length > 0) void handleReceiptFiles(list);
+                }}
+              />
+            </label>
+            {receiptError && (
+              <p className="w-full text-[11px] font-medium text-rose-600 dark:text-rose-400">{receiptError}</p>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-neutral-800">
             <button
               type="button"
@@ -689,6 +778,11 @@ export default function BillingPage() {
                     <span className="text-slate-500 ml-2 font-mono">
                       ৳{Number(pay.amountBdt).toLocaleString("en-US")} · {pay.paymentMethod.toUpperCase()} · {pay.trxId}
                     </span>
+                    {pay.receiptDataUrl && (
+                      <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-semibold">
+                        🖼️ রসিদ সংযুক্ত
+                      </span>
+                    )}
                   </div>
                   <span
                     className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full self-start sm:self-auto ${

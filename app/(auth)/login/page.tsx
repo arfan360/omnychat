@@ -18,31 +18,45 @@ function LoginForm() {
     setLoading(true);
     setError(null);
 
-    const res = await fetch("/api/auth/login", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
-    setLoading(false);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 15_000);
 
-    const data = await res.json().catch(() => ({}));
-    setLoading(false);
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, password }),
+        signal: controller.signal,
+      });
 
-    if (!res.ok) {
-      setError(data.error ?? "Sign in failed");
-      return;
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setError(data.error ?? "Sign in failed");
+        return;
+      }
+      const requestedRedirect = searchParams.get("redirect");
+      const defaultRedirect = typeof data.redirectTo === "string" ? data.redirectTo : "/dashboard";
+      // Prevent non-super-admins from bouncing through /admin
+      const safeTarget =
+        requestedRedirect && requestedRedirect.startsWith("/") && !requestedRedirect.startsWith("//")
+          ? requestedRedirect.startsWith("/admin") && defaultRedirect !== "/admin"
+            ? "/dashboard"
+            : requestedRedirect
+          : defaultRedirect;
+      router.push(safeTarget);
+      router.refresh();
+    } catch (err) {
+      const isAbort = (err as { name?: string })?.name === "AbortError";
+      setError(
+        isAbort
+          ? "সার্ভার সাড়া দিতে বেশি সময় নিচ্ছে (Timeout)। পেজ রিফ্রেশ করে আবার চেষ্টা করুন।"
+          : "নেটওয়ার্ক ত্রুটি — আবার চেষ্টা করুন।"
+      );
+    } finally {
+      window.clearTimeout(timer);
+      setLoading(false);
     }
-    const requestedRedirect = searchParams.get("redirect");
-    const defaultRedirect = typeof data.redirectTo === "string" ? data.redirectTo : "/dashboard";
-    // Prevent non-super-admins from bouncing through /admin
-    const safeTarget =
-      requestedRedirect && requestedRedirect.startsWith("/") && !requestedRedirect.startsWith("//")
-        ? requestedRedirect.startsWith("/admin") && defaultRedirect !== "/admin"
-          ? "/dashboard"
-          : requestedRedirect
-        : defaultRedirect;
-    router.push(safeTarget);
-    router.refresh();
   }
 
   return (

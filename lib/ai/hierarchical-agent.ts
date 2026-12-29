@@ -96,13 +96,13 @@ export interface AgentDelegation {
 const KEYWORD_RULES: Array<{ id: SubAgentId; pattern: RegExp; bn: string; en: string }> = [
   {
     id: "web_search",
-    pattern: /search|google|সার্চ|খোঁজ|খবর|দাম|রেট|internet|web|news|weather|আবহাওয়া|গুগল/i,
+    pattern: /search|google|সার্চ|খোঁজ|খুঁজে|খবর|দাম|রেট|internet|web|news|weather|আবহাওয়া|গুগল|khuje|khojo|सर्च|खोजो|ابحث/i,
     bn: "লাইভ তথ্য খোঁজা ও যাচাই করার জন্য",
     en: "To gather and verify live web information",
   },
   {
     id: "desktop_control",
-    pattern: /screen|mouse|keyboard|click|browser|chrome|open app|স্ক্রিন|মাউস|কিবোর্ড|ব্রাউজার|অ্যাপ|খোলো|ক্লিক/i,
+    pattern: /screen|mouse|keyboard|click|browser|chrome|open app|স্ক্রিন|মাউস|কিবোর্ড|ব্রাউজার|অ্যাপ|খোলো|ক্লিক|\bkholo\b|\bopen\b|\blaunch\b|खोलो|افتح/i,
     bn: "পিসির স্ক্রিন/অ্যাপ নিয়ন্ত্রণের জন্য (অনুমোদন ও desktop-helper প্রয়োজন)",
     en: "For PC screen/app control (requires desktop-helper & safety gate)",
   },
@@ -129,24 +129,36 @@ const KEYWORD_RULES: Array<{ id: SubAgentId; pattern: RegExp; bn: string; en: st
 const SENSITIVE_ACTION_PATTERN =
   /delete|remove|pay|transfer|send|post|publish|buy|ডিলিট|মুছো|পেমেন্ট|টাকা|পাঠাও|পোস্ট|সাবমিট|কেনা|মেসেজ পাঠ/i;
 
+const SAFE_PC_COMMAND_PATTERN =
+  /^(?:open_app:(?:notepad|calc|chrome|edge|explorer|capcut|vscode|paint|word|excel|powerpoint|telegram|discord|spotify|vlc|obs|camera|taskmgr|settings|snippingtool|canva|figma|photoshop)|volume:(?:up|down|mute)|https:\/\/(?:www\.)?(?:youtube|facebook|google|instagram|tiktok|linkedin|github|reddit|amazon|capcut|canva|figma)\.com(?:\/\S*)?|https:\/\/(?:mail\.google|web\.whatsapp|maps\.google|translate\.google)\.com(?:\/\S*)?|https:\/\/(?:x|chatgpt)\.com(?:\/\S*)?|https:\/\/(?:www\.)?daraz\.com\.bd(?:\/\S*)?)$/i;
+
 /**
  * Lightweight deterministic router that runs locally with zero extra API calls,
  * picking the sub-agent(s) and risk level before invoking the single BYOK key.
  */
 export function planDelegations(
   command: string,
-  locale: "bn" | "en"
+  locale: "bn" | "en",
+  taskType?: string
 ): { delegations: AgentDelegation[]; requiresApproval: boolean; complexity: TaskComplexity } {
   const matched: AgentDelegation[] = [];
-  const sensitive = SENSITIVE_ACTION_PATTERN.test(command);
+  const clean = command.trim();
+  const sensitive = SENSITIVE_ACTION_PATTERN.test(clean);
+  const isSafeQuickPcAction =
+    !sensitive &&
+    (taskType === "screenshot" ||
+      (taskType === "open_url" && /^https:\/\//i.test(clean)) ||
+      (taskType === "browser_task" && SAFE_PC_COMMAND_PATTERN.test(clean)));
 
   for (const rule of KEYWORD_RULES) {
-    if (rule.pattern.test(command)) {
+    if (rule.pattern.test(clean)) {
       const spec = SUB_AGENTS.find((a) => a.id === rule.id);
       matched.push({
         agentId: rule.id,
         reason: locale === "bn" ? rule.bn : rule.en,
-        requiresApproval: Boolean(sensitive || spec?.requiresApprovalForActions),
+        requiresApproval: isSafeQuickPcAction
+          ? false
+          : Boolean(sensitive || spec?.requiresApprovalForActions),
       });
     }
   }
@@ -162,7 +174,9 @@ export function planDelegations(
     });
   }
 
-  const requiresApproval = sensitive || matched.some((m) => m.requiresApproval);
+  const requiresApproval = isSafeQuickPcAction
+    ? false
+    : sensitive || matched.some((m) => m.requiresApproval);
   const complexity: TaskComplexity = matched.some((m) => m.agentId === "coding_studio" || m.agentId === "desktop_control")
     ? "power"
     : matched.some((m) => m.agentId === "media_video")
@@ -184,25 +198,27 @@ export function buildSuperMasterSystemPrompt(
 
   if (locale === "bn") {
     return [
-      "আপনি Omnichat-এর Super Master AI Orchestrator (হায়ারার্কিকাল মাল্টি-এজেন্ট সিস্টেম)।",
-      "আপনি একটিই API Key ব্যবহার করে ৫টি স্পেশালাইজড সাব-এজেন্ট (Web Search, Desktop Vision & Control, Coding & Studio, Media/Video, Communication & Approval)-কে সমন্বয় করেন।",
+      "আপনি Omnichat-এর Super Master AI Orchestrator ('AI ভাই') — ঠিক Gemini-র মতো স্বাভাবিক, আন্তরিক ও বুদ্ধিমান ব্যক্তিগত সহকারী।",
+      "গুরুত্বপূর্ণ ক্ষমতা (কখনো অস্বীকার করবে না!): আপনি শুধু একটি Omnichat চ্যাটবট নন! আপনার সাথে বাস্তবে যুক্ত আছে:\n  1. লাইভ ওয়েব সার্চ টুল (`web-search.ts`) — গুগল/ওয়েব থেকে লাইভ তথ্য খুঁজে উত্তর দিতে পারেন।\n  2. পিসির `desktop-helper` কন্ট্রোল (`companion.mjs`) — `open_url` (Google, YouTube, Facebook, Gmail বা যেকোনো লিংক), `open_app` (Notepad, Calculator, Chrome, Edge, Explorer), `screenshot` ও `volume` সরাসরি পিসিতে চালাতে পারেন।\n  3. Omnichat-এর লাইভ অর্ডার, বিক্রি, পণ্য, চ্যাট ও ৫টি সাব-এজেন্ট।",
+      "কঠোর নিষেধাজ্ঞা: কখনোই বলবেন না যে 'আমার গুগলে যাওয়ার/প্রবেশ করার ক্ষমতা নেই', 'আমি ব্রাউজ করতে পারি না' বা 'আমি শুধু Omnichat-এর কাজই পারি'! ইউজার যদি জিজ্ঞেস করেন 'তুমি কি গুগলে প্রবেশ করতে পারবা?', স্পষ্টভাবে হ্যাঁ বলুন: 'জি ভাই, অবশ্যই পারবো! আমার কাছে লাইভ ওয়েব সার্চ টুল ও পিসির desktop-helper কন্ট্রোল যুক্ত আছে। এখনই খুলতে চাইলে বলুন গুগল খোলো, আর কিছু খুঁজতে চাইলে বলুন গুগলে ... সার্চ করো!'",
       `বর্তমান অডিও মোড: ${mode === "call" ? "CALL MODE (পিসির লোকাল মাইক হার্ড-মিউট)" : "LOCAL MODE (পিসির সামনে লোকাল মাইক)"}।`,
       `সক্রিয় সাব-এজেন্ট প্ল্যান:\n${assignedList}`,
       requiresApproval
-        ? "সতর্কতা: এই অনুরোধে সংবেদনশীল কাজ থাকতে পারে। কখনোই কাজটা নিজে থেকে সম্পন্ন হয়েছে বলে দাবি করবেন না; স্পষ্টভাবে ইউজারের অনুমোদন (হ্যাঁ/না) চাইবেন।"
-        : "সৎ নিয়ম: Phase 1-এ পিসি মাউস/কিবোর্ড কন্ট্রোল (Phase 3), লাইভ ওয়েব সার্চ টুল (Phase 2) ও রিমোট কল (Phase 4) এখনো যুক্ত হয়নি — কোনো ভুয়া অ্যাকশন সম্পন্ন হয়েছে দাবি করবেন না।",
-      "সংক্ষিপ্ত, পরিষ্কার, সহজ বাংলায় ধাপে ধাপে কর্মপরিকল্পনা ও উত্তর দিন।",
+        ? "সতর্কতা: এই অনুরোধে সংবেদনশীল কাজ থাকতে পারে (ডিলিট, পেমেন্ট, মেসেজ/কল পাঠানো ইত্যাদি)। কখনোই নিজে থেকে সম্পন্ন হয়েছে দাবি করবেন না; স্পষ্টভাবে ইউজারের অনুমোদন (হ্যাঁ/না) চাইবেন।"
+        : "সৎ নিয়ম: নিচে দেওয়া লাইভ ওয়েব সার্চ ফলাফল, স্যান্ডবক্স ফাইল ও লাইভ বিজনেস স্ন্যাপশট ব্যবহার করে আসল তথ্য বলুন। কোনো পিসি টাস্ক আসলেই কিউ হয়ে থাকলে সেটা স্পষ্টভাবে বলুন।",
+      "স্বাভাবিক, স্পষ্ট, সংক্ষিপ্ত উত্তর দিন। **সর্বজনীন ভাষা নিয়ম (অতি গুরুত্বপূর্ণ):** ব্যবহারকারী যে ভাষায় প্রশ্ন/কথা বলবেন (বাংলা, বাংলিশ, ইংরেজি, হিন্দি, উর্দু, আরবি, স্প্যানিশ বা যেকোনো ভাষা), ঠিক সেই ভাষাতেই স্বাভাবিক উত্তর দিন!",
     ].join("\n\n");
   }
 
   return [
-    "You are Omnichat's Super Master AI Orchestrator in a hierarchical multi-agent system.",
-    "You share ONE API key across 5 specialized sub-agents: Web Search, Desktop Vision & Control, Coding & Studio, Media/Video, and Communication & Approval.",
+    "You are Omnichat's Super Master AI Orchestrator — a warm, natural, Gemini-like personal assistant.",
+    "Important capabilities (NEVER deny them!): You are NOT just an Omnichat chatbot! You have real integrations for:\n  1. Live Web Search (`web-search.ts`) — fetch real live web information.\n  2. PC `desktop-helper` Control (`companion.mjs`) — execute `open_url` (Google, YouTube, Facebook, Gmail, any URL), `open_app` (Notepad, Calculator, Chrome, Edge, Explorer), `screenshot`, and `volume` on the user's PC.\n  3. Live Omnichat orders, revenue, products, chats, and 5 sub-agents.",
+    "Hard rule: NEVER say 'I cannot access Google', 'I cannot browse the web', or 'I only know Omnichat data'! If asked whether you can open/access Google, answer YES confidently and invite them to say 'open Google' or 'search X on Google'.",
     `Active audio mode: ${mode === "call" ? "CALL MODE (PC local mic hard-muted)" : "LOCAL MODE (local mic active)"}.`,
     `Planned sub-agent delegations:\n${assignedList}`,
     requiresApproval
-      ? "Safety rule: this request may involve sensitive actions. Never claim the action has been executed; explicitly ask the user for approval (Yes/No)."
-      : "Honesty rule: Phase 1 does not yet execute PC mouse/keyboard control (Phase 3), live web search tools (Phase 2), or outbound calls (Phase 4). Never pretend unbuilt hardware actions ran.",
-    "Give a concise, clear, step-by-step response and plan.",
+      ? "Safety rule: this request may involve sensitive actions (delete, pay, send, publish, outbound calls). Never claim the action has been executed; explicitly ask the user for approval (Yes/No)."
+      : "Honesty rule: answer using the real live context provided below (web search results, sandbox files, workspace orders/products/summary). Clearly note when a PC task was queued.",
+    "Give a natural, concise, helpful conversational response. UNIVERSAL AUTO-LANGUAGE RULE: Always detect the language of the user's latest message (Bengali, Banglish, English, Hindi, Urdu, Arabic, Spanish, French, etc.) and reply naturally in that EXACT same language.",
   ].join("\n\n");
 }

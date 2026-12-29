@@ -41,15 +41,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
   }
 
-  // 2. Find active AI agent
-  const [agent] = await db
+  // 2. Find or auto-create active AI agent so fresh workspaces work out-of-the-box
+  let [agent] = await db
     .select()
     .from(aiAgents)
     .where(and(eq(aiAgents.workspaceId, workspaceId), eq(aiAgents.isActive, true)))
     .limit(1);
 
   if (!agent) {
-    return NextResponse.json({ error: "No AI agent configured for this workspace" }, { status: 400 });
+    [agent] = await db
+      .insert(aiAgents)
+      .values({ workspaceId, name: `${workspace.name} AI Assistant`, isActive: true })
+      .returning();
   }
 
   // 3. Create active inbound browser call

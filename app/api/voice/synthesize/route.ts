@@ -7,7 +7,7 @@ import { aiAgents } from "@/db/schema.ai";
 import { workspaces } from "@/db/schema.core";
 import { eq, and } from "drizzle-orm";
 import { z } from "zod";
-import { synthesizeSpeech } from "@/lib/voice/cloning";
+import { synthesizeSpeechWithMeta } from "@/lib/voice/cloning";
 import { throttle } from "@/lib/rate-limit";
 
 /**
@@ -94,13 +94,15 @@ export async function POST(req: NextRequest) {
   // at 5.1 minutes in production. Anything past this hands the request back to
   // the browser's speechSynthesis so the call never dead-airs.
   const SYNTHESIS_DEADLINE_MS = 10000;
-  let audioBuffer: Buffer | null = null;
+  const lang = typeof body.lang === "string" ? body.lang.trim().slice(0, 10) : undefined;
+  const gender = body.gender === "male" || body.gender === "female" ? body.gender : undefined;
+  let synthResult: { audio: Buffer; provider: string } | null = null;
   try {
-    const pending = synthesizeSpeech({ text, voiceId: voiceId || "default" }).catch((err) => {
+    const pending = synthesizeSpeechWithMeta({ text, voiceId: voiceId || "default", lang, gender }).catch((err) => {
       console.error("[TTS] synthesizeSpeech rejected:", err);
       return null;
     });
-    audioBuffer = await Promise.race([
+    synthResult = await Promise.race([
       pending,
       new Promise<null>((resolve) => setTimeout(() => resolve(null), SYNTHESIS_DEADLINE_MS)),
     ]);
@@ -108,11 +110,12 @@ export async function POST(req: NextRequest) {
     console.error("[TTS] synthesizeSpeech threw:", err);
   }
 
-  if (audioBuffer) {
-    return new NextResponse(new Uint8Array(audioBuffer), {
+  if (synthResult?.audio) {
+    return new NextResponse(new Uint8Array(synthResult.audio), {
       headers: {
         "Content-Type": "audio/mpeg",
-        "Content-Length": audioBuffer.length.toString(),
+        "Content-Length": synthResult.audio.length.toString(),
+        "X-TTS-Provider": synthResult.provider,
         "Cache-Control": "public, max-age=3600",
       },
     });
