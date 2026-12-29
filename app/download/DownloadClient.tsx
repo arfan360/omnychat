@@ -175,6 +175,11 @@ export function DownloadClient() {
             </div>
 
             <div className="space-y-2.5">
+              <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl px-3 py-2">
+                {isBn
+                  ? "নোট: APK-তে SIM কল ও SMS অ্যাকাউন্টিং পারমিশন (READ_SMS / READ_CALL_LOG) থাকায় সাইডলোড ইনস্টলে Google Play Protect আটকাতে পারে। সাধারণ ব্যবহারের জন্য নিচের 'ব্রাউজার থেকেই ইনস্টল করুন (PWA)' চাপুন — কোনো ব্লক ছাড়াই সাথে সাথে ইনস্টল হবে!"
+                  : "Note: The gateway APK declares SIM call & SMS accounting permissions (READ_SMS / READ_CALL_LOG), which Google Play Protect may block when sideloaded. For regular use, tap 'Install from Browser (PWA)' below — zero warnings!"}
+              </p>
               <a
                 href="/api/downloads/android-apk"
                 download="Omnichat-v2.0.0.apk"

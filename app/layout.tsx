@@ -28,9 +28,32 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || "https://omnichat-bd.vercel.app"),
   title: "Omnichat — Omnichannel AI Platform",
   description: "One inbox. All channels. One AI. Complete control.",
   manifest: "/manifest.json",
+  openGraph: {
+    type: "website",
+    siteName: "Omnichat AI",
+    title: "Omnichat — AI Business & Creator Operating System",
+    description: "One inbox. All channels. One AI. Complete control.",
+    url: "/",
+    images: [
+      {
+        url: "/og-image.png",
+        width: 1200,
+        height: 630,
+        alt: "Omnichat AI Logo",
+        type: "image/png",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Omnichat — AI Business & Creator Operating System",
+    description: "One inbox. All channels. One AI. Complete control.",
+    images: ["/og-image.png"],
+  },
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "any" },
