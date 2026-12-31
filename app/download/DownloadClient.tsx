@@ -175,27 +175,35 @@ export function DownloadClient() {
             </div>
 
             <div className="space-y-2.5">
-              <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl px-3 py-2">
-                {isBn
-                  ? "নোট: APK-তে SIM কল ও SMS অ্যাকাউন্টিং পারমিশন (READ_SMS / READ_CALL_LOG) থাকায় সাইডলোড ইনস্টলে Google Play Protect আটকাতে পারে। সাধারণ ব্যবহারের জন্য নিচের 'ব্রাউজার থেকেই ইনস্টল করুন (PWA)' চাপুন — কোনো ব্লক ছাড়াই সাথে সাথে ইনস্টল হবে!"
-                  : "Note: The gateway APK declares SIM call & SMS accounting permissions (READ_SMS / READ_CALL_LOG), which Google Play Protect may block when sideloaded. For regular use, tap 'Install from Browser (PWA)' below — zero warnings!"}
-              </p>
-              <a
-                href="/api/downloads/android-apk"
-                download="Omnichat-v2.0.0.apk"
-                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white font-bold text-sm px-5 py-3.5 shadow-lg shadow-emerald-600/20 transition"
-              >
-                <span aria-hidden="true">⬇</span>
-                <span>{isBn ? "Android APK ডাউনলোড করুন (v2.0.0)" : "Download Android APK (v2.0.0)"}</span>
-              </a>
               <button
                 type="button"
                 onClick={() => void handleInstallPwa("mobile")}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-neutral-800 hover:bg-slate-100 dark:hover:bg-neutral-700 text-slate-800 dark:text-neutral-100 font-semibold text-sm px-5 py-3 cursor-pointer transition"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white font-bold text-sm px-5 py-3.5 shadow-lg shadow-emerald-600/20 cursor-pointer transition"
               >
                 <span aria-hidden="true">⚡</span>
-                <span>{isBn ? "ব্রাউজার থেকেই ইনস্টল করুন (PWA)" : "Install from Browser (PWA)"}</span>
+                <span>{isBn ? "ব্রাউজার থেকে ইনস্টল করুন (PWA — ০ ব্লক)" : "Install from Browser (PWA — Zero Warnings)"}</span>
               </button>
+              <a
+                href="/api/downloads/android-apk?edition=lite"
+                download="Omnichat-Lite-v2.1.0.apk"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/35 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100 font-bold text-sm px-5 py-3 transition"
+              >
+                <span aria-hidden="true">⬇</span>
+                <span>{isBn ? "Android Lite APK (SMS/Call-Log ছাড়া)" : "Download Android Lite APK (Recommended)"}</span>
+              </a>
+              <p className="text-[11px] leading-relaxed text-slate-600 dark:text-neutral-400 bg-slate-50 dark:bg-neutral-800/70 border border-slate-200 dark:border-neutral-700 rounded-xl px-3 py-2">
+                {isBn
+                  ? "Lite APK-তে READ_SMS / READ_CALL_LOG বাদ দেওয়া হয়েছে যাতে সাধারণ ফোনে নিরাপদে ইনস্টল হয়। শুধু আপনার ডেডিকেটেড SIM/SMS গেটওয়ে ফোনের জন্য নিচের Gateway APK ব্যবহার করুন।"
+                  : "Lite APK removes READ_SMS / READ_CALL_LOG for everyday phones. Use Gateway APK below only on your dedicated SIM/SMS device."}
+              </p>
+              <a
+                href="/api/downloads/android-apk?edition=gateway"
+                download="Omnichat-Gateway-v2.1.0.apk"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-neutral-800 text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-white font-medium text-xs px-4 py-2 transition"
+              >
+                <span aria-hidden="true">⬇</span>
+                <span>{isBn ? "SIM/SMS Gateway APK (শুধু গেটওয়ে ফোনের জন্য)" : "SIM/SMS Gateway APK (Dedicated Device Only)"}</span>
+              </a>
             </div>
           </section>
 

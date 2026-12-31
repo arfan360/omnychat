@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Strip high-risk SMS & Call-Log permissions in Lite edition to avoid Play Protect blocks -->
+    <uses-permission android:name="android.permission.READ_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" tools:node="remove" />
+    <uses-permission android:name="android.permission.CALL_PHONE" tools:node="remove" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_PHONE_NUMBERS" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" tools:node="remove" />
+    <uses-permission android:name="android.permission.BATTERY_STATS" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" tools:node="remove" />
+
+    <application
+        android:label="Omnichat"
+        tools:replace="android:label">
+
+        <!-- Remove Telecom InCallService & SMS BroadcastReceiver in Lite edition -->
+        <service
+            android:name=".OmnichatInCallService"
+            tools:node="remove" />
+
+        <receiver
+            android:name=".RealtimeSmsReceiver"
+            tools:node="remove" />
+
+        <service
+            android:name=".OmnichatService"
+            android:foregroundServiceType="dataSync|microphone"
+            tools:replace="android:foregroundServiceType" />
+    </application>
+</manifest>

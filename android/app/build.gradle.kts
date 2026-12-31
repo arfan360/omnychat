@@ -12,12 +12,26 @@ android {
         applicationId = "com.omnichat.gateway"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        create("lite") {
+            dimension = "edition"
+            applicationId = "com.omnichat.app"
+            resValue("string", "app_name", "Omnichat")
+        }
+        create("gateway") {
+            dimension = "edition"
+            applicationId = "com.omnichat.gateway"
+            resValue("string", "app_name", "Omnichat Gateway")
         }
     }
 

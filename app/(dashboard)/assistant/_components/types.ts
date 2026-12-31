@@ -42,6 +42,7 @@ export interface AssistantResponse {
   reply?: string;
   delegations: AgentDelegation[];
   requiresApproval: boolean;
+  complexity?: string;
   routingMeta?: { provider: string; model: string; tier: string } | null;
   error?: string;
   message?: string;

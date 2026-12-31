@@ -275,6 +275,20 @@ export function detectPcQuickAction(text: string): PcQuickAction | null {
     };
   }
 
+  // Natural autonomous Vision + Mouse/Keyboard control ("স্ক্রিন দেখে ক্লিক করো", "মাউস দিয়ে ... ক্লিক করো")
+  if (
+    /(স্ক্রিন\s*দেখে|মাউস\s*দিয়ে|মাউস\s*দিয়ে|স্ক্রিনে\s*(?:ক্লিক|টাইপ|স্ক্রল)|নিজে\s*থেকে\s*(?:ক্লিক|টাইপ|করো)|on\s+screen\s+(?:click|type|scroll)|click\s+on\s+the|vision\s*act)/i.test(
+      clean
+    )
+  ) {
+    return {
+      taskType: "browser_task",
+      command: `vision_act:${clean.slice(0, 480)}`,
+      replyBn: "জি ভাই, স্ক্রিন দেখে নিজে নিজে মাউস-কিবোর্ড চালানোর মিশন শুরু করেছি (জরুরি বন্ধে Ctrl+Alt+X চাপবেন)!",
+      replyEn: "Starting autonomous screen-vision mouse & keyboard mission (press Ctrl+Alt+X anytime to stop)!",
+    };
+  }
+
   if (wantsOpen) {
     for (const app of APP_MAP) {
       if (app.re.test(clean)) {

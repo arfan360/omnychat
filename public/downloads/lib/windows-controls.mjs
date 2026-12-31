@@ -236,24 +236,65 @@ export async function clickAt(state, rawX, rawY, button = "left", doubleClick = 
   const downFlag = button === "right" ? "0x0008" : "0x0002";
   const upFlag = button === "right" ? "0x0010" : "0x0004";
   const clicks = doubleClick ? 2 : 1;
+  // Smooth human-like cursor glide + glowing click highlight ring so user sees EVERY mouse move!
   await runPsEncoded(`
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public class MouseCtl {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
 }
 "@
+$pt = New-Object MouseCtl+POINT
+[MouseCtl]::GetCursorPos([ref]$pt) | Out-Null
+$sx = $pt.X; $sy = $pt.Y
+$steps = 18
+for ($s = 1; $s -le $steps; $s++) {
+  $t = $s / [double]$steps
+  $ease = 1.0 - [Math]::Pow(1.0 - $t, 3)
+  $nx = [int]($sx + (${x} - $sx) * $ease)
+  $ny = [int]($sy + (${y} - $sy) * $ease)
+  [MouseCtl]::SetCursorPos($nx, $ny) | Out-Null
+  Start-Sleep -Milliseconds 16
+}
+# Brief glowing click indicator ring around target coordinate (click-through, non-blocking)
+$ringSize = 52
+$f = New-Object System.Windows.Forms.Form
+$f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+$f.TopMost = $true
+$f.ShowInTaskbar = $false
+$f.Width = $ringSize; $f.Height = $ringSize
+$f.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+$f.Left = ${x} - 26; $f.Top = ${y} - 26
+$f.BackColor = [System.Drawing.Color]::Magenta
+$f.TransparencyKey = [System.Drawing.Color]::Magenta
+$f.Add_Paint({
+  param($sender, $e)
+  $g = $e.Graphics
+  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+  $p1 = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(16, 185, 129), 4)
+  $g.DrawEllipse($p1, 4, 4, 44, 44)
+  $p2 = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(56, 189, 248), 2)
+  $g.DrawEllipse($p2, 13, 13, 26, 26)
+  $p1.Dispose(); $p2.Dispose()
+})
+$f.Show()
+[System.Windows.Forms.Application]::DoEvents()
+Start-Sleep -Milliseconds 150
+$f.Close(); $f.Dispose()
 [MouseCtl]::SetCursorPos(${x}, ${y}) | Out-Null
-Start-Sleep -Milliseconds 60
 for ($i = 0; $i -lt ${clicks}; $i++) {
   [MouseCtl]::mouse_event(${downFlag}, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 35
   [MouseCtl]::mouse_event(${upFlag}, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 60
 }
-`.trim());
+`.trim(), 12000);
   return { x, y, button, doubleClick };
 }
 

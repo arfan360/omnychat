@@ -3,6 +3,9 @@ name: Build and Release Android APK
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
 permissions:
@@ -34,66 +37,60 @@ jobs:
           echo "sdk.dir=/usr/local/lib/android/sdk" > android/local.properties
           yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
-      - name: Generate Wrapper and Build APK
+      - name: Generate Wrapper and Build Lite + Gateway APKs
         run: |
           cd android
           gradle wrapper --gradle-version 8.7
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace --no-daemon
+          ./gradlew assembleLiteDebug assembleGatewayDebug --stacktrace --no-daemon
 
-      - name: Verify APK was built
+      - name: Verify Both APKs were built
         run: |
-          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
-          echo "✅ APK build successful!"
+          ls -lh android/app/build/outputs/apk/lite/debug/app-lite-debug.apk
+          ls -lh android/app/build/outputs/apk/gateway/debug/app-gateway-debug.apk
+          echo "Both Lite and Gateway APK builds succeeded!"
 
-      - name: Prepare APK for download
+      - name: Prepare APKs for download
         run: |
           mkdir -p public/downloads
-          cp android/app/build/outputs/apk/debug/app-debug.apk public/downloads/omnichat-gateway.apk
-          echo "APK size: $(du -sh public/downloads/omnichat-gateway.apk | cut -f1)"
+          cp android/app/build/outputs/apk/lite/debug/app-lite-debug.apk public/downloads/omnichat-lite.apk
+          cp android/app/build/outputs/apk/gateway/debug/app-gateway-debug.apk public/downloads/omnichat-gateway.apk
+          echo "Lite size: $(du -sh public/downloads/omnichat-lite.apk | cut -f1)"
+          echo "Gateway size: $(du -sh public/downloads/omnichat-gateway.apk | cut -f1)"
 
-      - name: Upload Build Artifact
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: omnichat-gateway-apk
-          path: public/downloads/omnichat-gateway.apk
+          name: omnichat-android-apks
+          path: |
+            public/downloads/omnichat-lite.apk
+            public/downloads/omnichat-gateway.apk
           retention-days: 30
 
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "Omnichat Android Gateway Companion APK"
+          name: "Omnichat Android APKs (Lite & Gateway)"
           body: |
-            ### 📱 Omnichat Android Cellular Calling Gateway APK
-
-            **আপডেট**: সর্বশেষ বিল্ড — Android 14 (API 34) সম্পূর্ণ কম্প্যাটিবল।
-
-            #### ✅ এই ভার্সনে যা ঠিক করা হয়েছে:
-            - Android 14 "App keeps stopping" crash সম্পূর্ণ ঠিক হয়েছে
-            - Dashboard-এ ডিভাইস Online দেখাবে (Heartbeat ঠিক করা হয়েছে)
-            - বাস্তব AI Voice Loop — বাংলায় কথা বলতে পারবে
-            - সেভ করা Server URL ও Device Token অ্যাপ বন্ধ করলেও থাকবে
-            - Server Connection Test বাটন যোগ করা হয়েছে
-
-            #### 📥 ডাউনলোড ও ইনস্টল:
-            1. নিচের `omnichat-gateway.apk` ফাইলটি ডাউনলোড করুন
-            2. ফোনে Settings → Security → Unknown Sources চালু করুন
-            3. APK ইনস্টল করুন
-            4. Dashboard-এ Voice পেজে গিয়ে ডিভাইস পেয়ার করুন
+            ### Omnichat Android APKs (v2.1.0)
+            - **omnichat-lite.apk (Recommended for everyday users):** No `READ_SMS`, `RECEIVE_SMS`, `READ_CALL_LOG`, or Telecom permissions — clean AI voice, chat, dashboard & notifications.
+            - **omnichat-gateway.apk (Dedicated SIM/SMS phone only):** Full SIM calling gateway & SMS accounting.
 
             Built from: ${{ github.sha }}
-          files: public/downloads/omnichat-gateway.apk
+          files: |
+            public/downloads/omnichat-lite.apk
+            public/downloads/omnichat-gateway.apk
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Commit and Push APK to Repository
+      - name: Commit and Push APKs to Repository
         run: |
-          git config --global user.name "jahanbushra978"
-          git config --global user.email "jahanbushra978@gmail.com"
-          git add -f public/downloads/omnichat-gateway.apk
-          git diff --staged --quiet || git commit -m "chore(build): update android apk v$(date +'%Y%m%d-%H%M') [skip ci]"
+          git config --global user.name "arfan360-bot"
+          git config --global user.email "bot@omnichat.local"
+          git add -f public/downloads/omnichat-lite.apk public/downloads/omnichat-gateway.apk
+          git diff --staged --quiet || git commit -m "chore(build): update android lite+gateway apks v$(date +'%Y%m%d-%H%M') [skip ci]"
           git pull origin main --rebase || true
           git push origin main || echo "Git push skipped (no changes)"
         env:

@@ -8,10 +8,11 @@ import {
 } from "./windows-controls.mjs";
 
 /**
- * Lightweight Vision -> Mouse/Keyboard Action Loop (max 5 steps).
- * Checks `state.killSwitchActive` (Ctrl+Alt+X) BEFORE every single step.
+ * Lightweight Autonomous Vision -> Mouse/Keyboard Action Loop (max 5 steps).
+ * Checks `state.killSwitchActive` (Ctrl+Alt+X) BEFORE every single step and
+ * streams live step summaries + screenshots back to the web/mobile dashboard.
  */
-export async function runVisionActionLoop({ goal, cfg, state, apiHeaders }) {
+export async function runVisionActionLoop({ goal, cfg, state, apiHeaders, onProgress }) {
   const maxSteps = 5;
   const history = [];
   const screen = await getPrimaryScreenSize();
@@ -48,9 +49,11 @@ export async function runVisionActionLoop({ goal, cfg, state, apiHeaders }) {
     const act = data.step;
     if (state.killSwitchActive) return `Stopped by Kill Switch before step ${stepIdx + 1}.`;
     if (act.action === "done") {
+      await onProgress?.(`Step ${stepIdx + 1}/${maxSteps} DONE: ${act.reason || "Goal achieved"}`, jpeg);
       return `Vision loop finished at step ${stepIdx + 1}: ${act.reason || "Done"}`;
     }
     if (act.action === "abort") {
+      await onProgress?.(`Step ${stepIdx + 1}/${maxSteps} PAUSED: ${act.reason || "Safety stop"}`, jpeg);
       return `Vision loop aborted safely at step ${stepIdx + 1}: ${act.reason || "Unsafe/blocked"}`;
     }
 
@@ -77,8 +80,10 @@ export async function runVisionActionLoop({ goal, cfg, state, apiHeaders }) {
       history.push(`scroll(${act.direction || "down"}): ${act.reason}`);
     }
 
-    console.log(`[VISION STEP ${stepIdx + 1}] ${history[history.length - 1]}`);
-    await new Promise((r) => setTimeout(r, 700));
+    const latestNote = history[history.length - 1];
+    console.log(`[VISION STEP ${stepIdx + 1}] ${latestNote}`);
+    await onProgress?.(`Step ${stepIdx + 1}/${maxSteps}: ${latestNote}`, jpeg);
+    await new Promise((r) => setTimeout(r, 650));
   }
 
   return `Vision loop reached max ${maxSteps} steps: ${history.join(" -> ")}`;

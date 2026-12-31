@@ -213,7 +213,19 @@ async function handleIncomingTask(task) {
       if (!p.screenCapture || !p.mouseControl || !p.keyboardControl) {
         return void (await fail("Vision loop needs screen, mouse & keyboard permissions ('perm all on')."));
       }
-      const summary = await runVisionActionLoop({ goal: rawCmd.slice("vision_act:".length).trim(), cfg, state, apiHeaders });
+      const summary = await runVisionActionLoop({
+        goal: rawCmd.slice("vision_act:".length).trim(),
+        cfg,
+        state,
+        apiHeaders,
+        onProgress: async (msg, jpeg) => {
+          try {
+            await patchTask(task.id, { action: "start", resultSummary: msg.slice(0, 500), screenshotDataUrl: jpeg });
+          } catch {
+            // Non-fatal live progress update
+          }
+        },
+      });
       return void (await done(summary.slice(0, 1000)));
     }
     const urlMatch = rawCmd.match(/https?:\/\/\S+/i);
