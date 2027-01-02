@@ -12,7 +12,9 @@ import { withTenantContext } from "@/lib/db/rls-context";
 import {
   PLATFORM_CATALOG,
   PlatformKeySchema,
+  getPlatformMeta,
 } from "@/lib/auth/platform-permissions";
+import { fireAndForget, notifySuperAdmins } from "@/lib/notifications/notify";
 
 const RequestAccessSchema = z.object({
   platformKey: PlatformKeySchema,
@@ -175,6 +177,17 @@ export async function POST(req: NextRequest) {
       { status: 409 }
     );
   }
+
+  const meta = getPlatformMeta(platformKey);
+  fireAndForget(
+    notifySuperAdmins({
+      type: "permission_request",
+      title: `🔐 নতুন অনুমতির অনুরোধ: ${meta.labelBn} (${context.activeWorkspace.name})`,
+      body: businessDetails ? businessDetails.slice(0, 200) : `আবেদনকারী: ${session.email}`,
+      linkUrl: `/admin?tab=requests&replyWorkspace=${workspaceId}`,
+      urgent: true,
+    })
+  );
 
   return NextResponse.json({ success: true, request: result.created }, { status: 201 });
 }

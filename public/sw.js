@@ -1,7 +1,7 @@
 // Omnichat Lightweight Service Worker (Phase 1 PWA + Push Ready)
 // Security rule: NEVER cache /api/* responses or authenticated workspace JSON.
 
-const CACHE_NAME = "omnichat-static-v4";
+const CACHE_NAME = "omnichat-static-v5";
 const STATIC_ASSETS = ["/favicon.ico", "/icon.svg", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/manifest.json"];
 
 self.addEventListener("install", (event) => {
@@ -78,32 +78,58 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
-// Web Push receiver (VAPID Web Push — works even when browser/PWA is closed!)
+// Web Push receiver (VAPID Web Push — works even when screen is off or browser/PWA is closed!)
 self.addEventListener("push", (event) => {
   let payload = {
     title: "Omnichat AI",
-    body: "নতুন নোটিফিকেশন বা অনুমোদনের অনুরোধ আছে।",
-    url: "/assistant",
+    body: "নতুন নোটিফিকেশন বা বার্তা এসেছে।",
+    url: "/dashboard",
     tag: "omnichat-general",
     taskId: null,
+    notificationId: null,
     type: "general",
+    urgent: false,
+    actions: null,
   };
 
   if (event.data) {
     try {
       const parsed = event.data.json();
+      const safeUrl =
+        typeof parsed.url === "string" && parsed.url.startsWith("/") && !parsed.url.startsWith("//")
+          ? parsed.url
+          : "/dashboard";
       payload = {
         title: parsed.title || payload.title,
         body: parsed.body || payload.body,
-        url: typeof parsed.url === "string" && parsed.url.startsWith("/") ? parsed.url : "/assistant",
+        url: safeUrl,
         tag: parsed.tag || payload.tag,
         taskId: parsed.taskId || null,
+        notificationId: parsed.notificationId || null,
         type: parsed.type || "general",
+        urgent: Boolean(parsed.urgent || parsed.type === "incoming_approval_call"),
+        actions: Array.isArray(parsed.actions) ? parsed.actions.slice(0, 2) : null,
       };
     } catch {
       payload.body = event.data.text() || payload.body;
     }
   }
+
+  const isUrgent =
+    payload.urgent ||
+    payload.type === "incoming_approval_call" ||
+    payload.type === "new_order" ||
+    payload.type === "high_risk_order" ||
+    payload.type === "payment_submitted" ||
+    payload.type === "payment_approved" ||
+    payload.type === "payment_rejected" ||
+    payload.type === "refund_request" ||
+    payload.type === "return_request" ||
+    payload.type === "workspace_signup" ||
+    payload.type === "workspace_approved" ||
+    payload.type === "merchant_message" ||
+    payload.type === "admin_reply" ||
+    payload.type === "customer_message";
 
   const options = {
     body: payload.body,
@@ -111,35 +137,61 @@ self.addEventListener("push", (event) => {
     badge: "/icon-192.png",
     tag: payload.tag,
     renotify: true,
-    requireInteraction: payload.type === "incoming_approval_call",
-    vibrate: payload.type === "incoming_approval_call" ? [250, 120, 250, 120, 250] : [120],
-    data: { url: payload.url, taskId: payload.taskId },
+    silent: false,
+    requireInteraction: isUrgent,
+    timestamp: Date.now(),
+    vibrate: isUrgent ? [260, 120, 260, 120, 260] : [180, 90, 180],
+    data: {
+      url: payload.url,
+      taskId: payload.taskId,
+      notificationId: payload.notificationId,
+      type: payload.type,
+    },
+    actions:
+      payload.actions ||
+      (payload.taskId
+        ? [
+            { action: "open", title: "দেখুন ও অনুমোদন দিন" },
+            { action: "dismiss", title: "পরে দেখব" },
+          ]
+        : [
+            { action: "open", title: "খুলুন" },
+            { action: "dismiss", title: "বন্ধ করুন" },
+          ]),
   };
 
-  if (payload.taskId) {
-    options.actions = [
-      { action: "open", title: "দেখুন ও অনুমোদন দিন" },
-      { action: "dismiss", title: "পরে দেখব" },
-    ];
-  }
-
-  event.waitUntil(self.registration.showNotification(payload.title, options));
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(payload.title, options),
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+        for (const client of clients) {
+          client.postMessage({
+            type: "OMNICHAT_PUSH_RECEIVED",
+            payload,
+          });
+        }
+      }),
+    ])
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   if (event.action === "dismiss") return;
 
+  const rawUrl = event.notification?.data?.url;
   const targetUrl =
-    event.notification?.data?.url && event.notification.data.url.startsWith("/")
-      ? event.notification.data.url
-      : "/assistant";
+    typeof rawUrl === "string" && rawUrl.startsWith("/") && !rawUrl.startsWith("//")
+      ? rawUrl
+      : "/dashboard";
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ("focus" in client && client.url.includes(self.location.origin)) {
-          if ("navigate" in client) client.navigate(targetUrl);
+          if ("navigate" in client) {
+            return client.navigate(targetUrl).then(() => client.focus()).catch(() => client.focus());
+          }
           return client.focus();
         }
       }
@@ -147,6 +199,16 @@ self.addEventListener("notificationclick", (event) => {
         return self.clients.openWindow(targetUrl);
       }
       return undefined;
+    })
+  );
+});
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        client.postMessage({ type: "OMNICHAT_PUSH_SUBSCRIPTION_CHANGE" });
+      }
     })
   );
 });

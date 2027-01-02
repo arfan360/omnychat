@@ -10,6 +10,7 @@ import { channels, messages } from "@/db/schema.channels";
 import { aiCalls } from "@/db/schema.voice";
 import { getWorkspaceMeteringSummary } from "@/lib/billing/metering";
 import { getManualPaymentAccounts, getSslCommerzConfig } from "@/lib/billing/sslcommerz";
+import { fireAndForget, notifySuperAdmins } from "@/lib/notifications/notify";
 
 const PaymentRequestSchema = z.object({
   planSlug: z.enum(["pro", "enterprise", "wallet_topup", "token_topup"]),
@@ -149,6 +150,16 @@ export async function POST(req: NextRequest) {
       status: "pending",
     })
     .returning();
+
+  fireAndForget(
+    notifySuperAdmins({
+      type: "payment_submitted",
+      title: `💰 নতুন পেমেন্ট অনুরোধ: ৳${finalAmountBdt} (${context.activeWorkspace.name})`,
+      body: `মাধ্যম: ${paymentMethod.toUpperCase()} · TrxID: ${trxId} · প্রেরক: ${senderNumber}`,
+      linkUrl: `/admin?tab=payments&replyWorkspace=${workspaceId}`,
+      urgent: true,
+    })
+  );
 
   return NextResponse.json({ success: true, payment: created }, { status: 201 });
 }

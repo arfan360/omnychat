@@ -5,6 +5,7 @@ import { and, eq, or, desc, sql, isNull, gt, lt } from "drizzle-orm";
 import { getSteadfastDeliveryStatus } from "@/lib/courier/steadfast";
 import { getLogisticsCredentials } from "@/lib/courier/workspace-integrations";
 import { invalidateWorkspaceCatalogCache } from "@/lib/ai/memory-cache";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 export interface OrderItemInput {
   productId?: string;
@@ -258,6 +259,20 @@ export async function createDirectOrder(params: CreateOrderParams) {
   if (stockChanged) {
     invalidateWorkspaceCatalogCache(workspaceId);
   }
+
+  fireAndForget(
+    notifyWorkspace({
+      workspaceId,
+      type: initialStatus === "on_hold" ? "high_risk_order" : "new_order",
+      title:
+        initialStatus === "on_hold"
+          ? `⚠️ হাই-রিস্ক অর্ডার #${newOrder.orderNumber} (৳${totalAmount})`
+          : `🛒 নতুন অর্ডার #${newOrder.orderNumber} (৳${totalAmount})`,
+      body: `${customerName} (${customerPhone}) — ${deliveryCity} · ${insertedItems.length}টি পণ্য`,
+      linkUrl: "/orders",
+      urgent: true,
+    })
+  );
 
   return {
     order: { ...newOrder, items: insertedItems },

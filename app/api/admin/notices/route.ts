@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { workspaces } from "@/db/schema.core";
 import { featureRequests, notifications } from "@/db/schema.v4";
 import { logSuperAdminAudit } from "@/lib/auth/platform-permissions";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 const SendNoticeSchema = z.object({
   targetWorkspaceId: z.string().uuid().or(z.literal("all")),
@@ -27,7 +28,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: err instanceof Error ? err.message : "Forbidden" }, { status: 403 });
   }
 
-  const [reqs, recentNotices, storeList] = await Promise.all([
+  const [reqs, recentNotices, storeList, merchantMessages] = await Promise.all([
     db
       .select({
         id: featureRequests.id,
@@ -62,9 +63,29 @@ export async function GET(req: NextRequest) {
       .select({ id: workspaces.id, name: workspaces.name, status: workspaces.status })
       .from(workspaces)
       .orderBy(desc(workspaces.createdAt)),
+    db
+      .select({
+        id: notifications.id,
+        type: notifications.type,
+        title: notifications.title,
+        body: notifications.body,
+        linkUrl: notifications.linkUrl,
+        isRead: notifications.isRead,
+        createdAt: notifications.createdAt,
+      })
+      .from(notifications)
+      .where(eq(notifications.type, "merchant_message"))
+      .orderBy(desc(notifications.createdAt))
+      .limit(60),
   ]);
 
-  return NextResponse.json({ ok: true, featureRequests: reqs, recentNotices, stores: storeList });
+  return NextResponse.json({
+    ok: true,
+    featureRequests: reqs,
+    recentNotices,
+    stores: storeList,
+    merchantMessages,
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -95,14 +116,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "কোনো দোকান পাওয়া যায়নি।" }, { status: 404 });
   }
 
-  await db.insert(notifications).values(
-    targets.map((t) => ({
-      workspaceId: t.id,
-      type: "admin_notice",
-      title: d.title,
-      body: d.body,
-      linkUrl: d.linkUrl?.trim() || "/dashboard",
-    }))
+  const targetLink = d.linkUrl?.trim() || "/messages";
+  await Promise.all(
+    targets.map((t) =>
+      notifyWorkspace({
+        workspaceId: t.id,
+        type: "admin_notice",
+        title: d.title,
+        body: d.body,
+        linkUrl: targetLink,
+        urgent: true,
+      })
+    )
   );
 
   await logSuperAdminAudit({
@@ -137,13 +162,16 @@ export async function PATCH(req: NextRequest) {
 
   if (!updated) return NextResponse.json({ error: "Feature request not found" }, { status: 404 });
 
-  await db.insert(notifications).values({
-    workspaceId: updated.workspaceId,
-    type: "admin_notice",
-    title: `💡 ফিচার রিকোয়েস্ট আপডেট: ${updated.title}`,
-    body: `অবস্থা: ${parsed.data.status.toUpperCase()}${parsed.data.replyNote ? ` — ${parsed.data.replyNote}` : ""}`,
-    linkUrl: "/feature-requests",
-  }).catch(() => {});
+  fireAndForget(
+    notifyWorkspace({
+      workspaceId: updated.workspaceId,
+      type: "admin_reply",
+      title: `💡 ফিচার রিকোয়েস্ট আপডেট: ${updated.title}`,
+      body: `অবস্থা: ${parsed.data.status.toUpperCase()}${parsed.data.replyNote ? ` — ${parsed.data.replyNote}` : ""}`,
+      linkUrl: "/messages",
+      urgent: true,
+    })
+  );
 
   await logSuperAdminAudit({
     actorEmail: admin.email,

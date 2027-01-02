@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { hashPassword } from "@/lib/auth/password";
 import { createSession } from "@/lib/auth/session";
 import { isSuperAdminEmail } from "@/lib/auth/super-admin";
+import { fireAndForget, notifySuperAdmins } from "@/lib/notifications/notify";
 import { z } from "zod";
 
 const SignupSchema = z.object({
@@ -52,6 +53,18 @@ export async function POST(request: NextRequest) {
   await db.insert(workspaceMembers).values({ workspaceId: workspace.id, userId: user.id, role: "owner" });
 
   await createSession({ userId: user.id, email: user.email });
+
+  if (!isSuper) {
+    fireAndForget(
+      notifySuperAdmins({
+        type: "workspace_signup",
+        title: `🏪 নতুন দোকান অনুমোদনের অপেক্ষায়: ${businessName}`,
+        body: `ইমেইল: ${user.email} — অনুমোদন দিতে ক্লিক করুন।`,
+        linkUrl: `/admin?tab=accounts&replyWorkspace=${workspace.id}`,
+        urgent: true,
+      })
+    );
+  }
 
   return NextResponse.json({ workspaceId: workspace.id });
 }

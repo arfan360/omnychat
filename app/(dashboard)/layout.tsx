@@ -5,6 +5,7 @@ import { isSuperAdminEmail } from "@/lib/auth/super-admin";
 import { DesktopSidebar, MobileHeader, MobileBottomNav } from "./DashboardNav";
 import LiveCallNotifier from "./LiveCallNotifier";
 import FloatingCornerAssistant from "./FloatingCornerAssistant";
+import FloatingNotificationCenter from "@/app/_components/FloatingNotificationCenter";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const session = await getSession();
@@ -84,6 +85,9 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
       {/* Global incoming call handler for all store dashboards */}
       <LiveCallNotifier />
+
+      {/* Messenger-style floating notification bubble & push setup center */}
+      <FloatingNotificationCenter />
 
       {/* Always-available floating corner voice assistant (Alt+A to Hide/Show) */}
       <FloatingCornerAssistant />

@@ -5,6 +5,7 @@ import { getActiveWorkspaceContext } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { leads } from "@/db/schema.ecommerce";
 import { and, eq, desc } from "drizzle-orm";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 const LeadMutationSchema = z.object({
   id: z.string().uuid().optional(),
@@ -97,6 +98,16 @@ export async function POST(req: NextRequest) {
       notes: body.notes || null,
     })
     .returning();
+
+  fireAndForget(
+    notifyWorkspace({
+      workspaceId: context.activeWorkspace.id,
+      type: "lead",
+      title: `🎯 নতুন লিড: ${body.name}`,
+      body: body.phone ? `ফোন: ${body.phone}${body.dealValue ? ` · ৳${body.dealValue}` : ""}` : body.notes?.slice(0, 140) || "নতুন গ্রাহক অনুসন্ধান",
+      linkUrl: "/leads",
+    })
+  );
 
   return NextResponse.json({ success: true, lead: created });
 }

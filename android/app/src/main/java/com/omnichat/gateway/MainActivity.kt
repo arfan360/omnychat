@@ -76,14 +76,16 @@ class MainActivity : ComponentActivity() {
 
     private val requiredPermissions = buildList {
         add(Manifest.permission.RECORD_AUDIO)
-        add(Manifest.permission.CALL_PHONE)
-        add(Manifest.permission.READ_PHONE_STATE)
-        add(Manifest.permission.READ_CALL_LOG)
-        add(Manifest.permission.READ_SMS)
-        add(Manifest.permission.RECEIVE_SMS)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            add(Manifest.permission.READ_PHONE_NUMBERS)
-            add(Manifest.permission.ANSWER_PHONE_CALLS)
+        if (!BuildConfig.IS_LITE) {
+            add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.READ_PHONE_STATE)
+            add(Manifest.permission.READ_CALL_LOG)
+            add(Manifest.permission.READ_SMS)
+            add(Manifest.permission.RECEIVE_SMS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                add(Manifest.permission.READ_PHONE_NUMBERS)
+                add(Manifest.permission.ANSWER_PHONE_CALLS)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             add(Manifest.permission.POST_NOTIFICATIONS)
@@ -95,14 +97,20 @@ class MainActivity : ComponentActivity() {
     ) { permissions ->
         val allGranted = permissions.values.all { it }
         if (allGranted) {
-            requestBatteryOptimizationIgnore()
-            if (!isDefaultDialer()) {
-                requestDefaultDialerRole()
+            if (!BuildConfig.IS_LITE) {
+                requestBatteryOptimizationIgnore()
+                if (!isDefaultDialer()) {
+                    requestDefaultDialerRole()
+                }
             }
         } else {
             Toast.makeText(
                 this,
-                "⚠️ কলিং ও অডিওর জন্য পারমিশন প্রয়োজন। অনুগ্রহ করে সব পারমিশন Allow করুন।",
+                if (BuildConfig.IS_LITE) {
+                    "⚠️ অডিও ও নোটিফিকেশনের জন্য পারমিশন Allow করুন।"
+                } else {
+                    "⚠️ কলিং ও অডিওর জন্য পারমিশন প্রয়োজন। অনুগ্রহ করে সব পারমিশন Allow করুন।"
+                },
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -254,7 +262,7 @@ class MainActivity : ComponentActivity() {
         }
         if (missing.isNotEmpty()) {
             permissionLauncher.launch(missing.toTypedArray())
-        } else {
+        } else if (!BuildConfig.IS_LITE) {
             requestBatteryOptimizationIgnore()
         }
     }

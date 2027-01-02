@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { supportTickets } from "@/db/schema.v4";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 const CreateTicketSchema = z.object({
   subject: z.string().trim().min(2).max(200),
@@ -80,6 +81,17 @@ export async function POST(req: NextRequest) {
       slaDueAt: new Date(Date.now() + slaHours * 3_600_000),
     })
     .returning();
+
+  fireAndForget(
+    notifyWorkspace({
+      workspaceId: wsId,
+      type: "ticket",
+      title: `🎫 নতুন সাপোর্ট টিকিট: ${d.subject}`,
+      body: d.reason ? d.reason.slice(0, 180) : `অগ্রাধিকার: ${d.priority.toUpperCase()}`,
+      linkUrl: "/tickets",
+      urgent: d.priority === "urgent" || d.priority === "high",
+    })
+  );
 
   return NextResponse.json({ ok: true, ticket }, { status: 201 });
 }

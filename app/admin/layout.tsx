@@ -5,6 +5,7 @@ import { isSuperAdminEmail, isSuperAdminDomain } from "@/lib/auth/super-admin";
 import Link from "next/link";
 import AdminThemeToggle from "./AdminThemeToggle";
 import AdminWidthToggle from "./AdminWidthToggle";
+import FloatingNotificationCenter from "@/app/_components/FloatingNotificationCenter";
 
 export default async function SuperAdminLayout({
   children,
@@ -82,6 +83,7 @@ export default async function SuperAdminLayout({
       <main id="admin-main-content" className="admin-theme-scope flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 md:p-8 transition-all">
         {children}
       </main>
+      <FloatingNotificationCenter isAdminShell />
     </div>
   );
 }

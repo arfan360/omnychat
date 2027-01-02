@@ -78,6 +78,7 @@ const NAV_GROUPS: Array<{
       { href: "/automatic", labelKey: "nav_automatic", icon: "flow" },
       { href: "/command-agent", labelKey: "nav_command_agent", icon: "terminal" },
       { href: "/inbox", labelKey: "nav_inbox", icon: "inbox" },
+      { href: "/messages", labelKey: "nav_messages", icon: "inbox" },
     ],
   },
   {

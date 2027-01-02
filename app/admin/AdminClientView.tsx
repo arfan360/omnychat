@@ -204,10 +204,27 @@ export default function AdminClientView({ currentAdminEmail }: { currentAdminEma
 
   useEffect(() => {
     const saved = window.localStorage.getItem("omnichat-admin-sidebar-hidden") === "1";
-    if (saved) {
-      const t = window.setTimeout(() => setSidebarHidden(true), 0);
-      return () => window.clearTimeout(t);
-    }
+    const sp = new URLSearchParams(window.location.search);
+    const tabParam = sp.get("tab") as MainTab | null;
+    const validTabs: MainTab[] = [
+      "overview",
+      "payments",
+      "metering",
+      "ai_access",
+      "plans",
+      "notices",
+      "stores",
+      "accounts",
+      "requests",
+      "users",
+      "channels",
+      "audit",
+    ];
+    const t = window.setTimeout(() => {
+      if (saved) setSidebarHidden(true);
+      if (tabParam && validTabs.includes(tabParam)) setActiveTab(tabParam);
+    }, 0);
+    return () => window.clearTimeout(t);
   }, []);
 
   const toggleSidebar = () => {

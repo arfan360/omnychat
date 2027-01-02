@@ -12,6 +12,7 @@ import {
   grantDefaultWorkspacePermissions,
   logSuperAdminAudit,
 } from "@/lib/auth/platform-permissions";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 const CreateStoreSchema = z.object({
   businessName: z.string().min(1).max(120),
@@ -24,6 +25,7 @@ const UpdateStatusSchema = z.object({
   workspaceId: z.string().uuid(),
   action: z.enum(["approve", "suspend", "activate", "update_plan"]),
   plan: z.enum(["free", "pro", "enterprise"]).optional(),
+  adminNote: z.string().trim().max(500).optional(),
 });
 
 /**
@@ -181,7 +183,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "Invalid parameters" }, { status: 400 });
   }
 
-  const { workspaceId, action, plan } = parsed.data;
+  const { workspaceId, action, plan, adminNote } = parsed.data;
 
   const existing = await withSystemContext(async (tx) => {
     const [ws] = await tx
@@ -223,6 +225,43 @@ export async function PATCH(req: NextRequest) {
 
   if (action === "approve") {
     await grantDefaultWorkspacePermissions(workspaceId, admin.email);
+  }
+
+  // Send automatic in-app message + real Web Push notification to the merchant
+  const noteSuffix = adminNote?.trim() ? `\n\nঅ্যাডমিন বার্তা: ${adminNote.trim()}` : "";
+  if (action === "approve") {
+    fireAndForget(
+      notifyWorkspace({
+        workspaceId,
+        type: "workspace_approved",
+        title: "🎉 অভিনন্দন! আপনার দোকান অনুমোদিত হয়েছে",
+        body: `স্বাগতম! আপনার "${existing.name}" অ্যাকাউন্টটি সফলভাবে সক্রিয় করা হয়েছে। এখন আপনি ড্যাশবোর্ডের সকল ফিচার ব্যবহার করতে পারবেন।${noteSuffix}`,
+        linkUrl: "/messages",
+        urgent: true,
+      })
+    );
+  } else if (action === "activate") {
+    fireAndForget(
+      notifyWorkspace({
+        workspaceId,
+        type: "workspace_approved",
+        title: "✅ আপনার দোকান পুনরায় সক্রিয় হয়েছে",
+        body: `আপনার "${existing.name}" অ্যাকাউন্টটি আবার চালু করা হয়েছে।${noteSuffix}`,
+        linkUrl: "/messages",
+        urgent: true,
+      })
+    );
+  } else if (action === "suspend") {
+    fireAndForget(
+      notifyWorkspace({
+        workspaceId,
+        type: "workspace_suspended",
+        title: "🚫 আপনার অ্যাকাউন্ট সাময়িকভাবে স্থগিত করা হয়েছে",
+        body: `বিস্তারিত জানতে অ্যাডমিনের সাথে বার্তায় যোগাযোগ করুন।${noteSuffix}`,
+        linkUrl: "/messages",
+        urgent: true,
+      })
+    );
   }
 
   const actionLabel =

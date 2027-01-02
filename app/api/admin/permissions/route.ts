@@ -13,6 +13,7 @@ import {
   getPlatformMeta,
   logSuperAdminAudit,
 } from "@/lib/auth/platform-permissions";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 const TogglePermissionSchema = z.object({
   mode: z.literal("toggle"),
@@ -178,6 +179,24 @@ export async function PATCH(req: NextRequest) {
     }
 
     const meta = getPlatformMeta(decided.platformKey);
+    const noteSuffix = adminNote?.trim() ? `\n\nঅ্যাডমিন বার্তা: ${adminNote.trim()}` : "";
+    fireAndForget(
+      notifyWorkspace({
+        workspaceId: decided.workspaceId,
+        type: decision === "approved" ? "permission_approved" : "permission_rejected",
+        title:
+          decision === "approved"
+            ? `✅ ${meta.labelBn} অনুমতি চালু হয়েছে!`
+            : `⚠️ ${meta.labelBn} অনুমতির অনুরোধ প্রত্যাখ্যাত`,
+        body:
+          decision === "approved"
+            ? `আপনার "${meta.labelBn}" প্ল্যাটফর্ম অ্যাক্সেস অনুমোদন করা হয়েছে। এখনই ব্যবহার শুরু করতে পারেন।${noteSuffix}`
+            : `আপনার "${meta.labelBn}" অনুমতির অনুরোধটি অনুমোদিত হয়নি।${noteSuffix}`,
+        linkUrl: "/messages",
+        urgent: true,
+      })
+    );
+
     await logSuperAdminAudit({
       actorEmail: admin.email,
       action: decision === "approved" ? "permission_request.approved" : "permission_request.rejected",

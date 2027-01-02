@@ -18,7 +18,10 @@ export interface PushPayload {
   url?: string;
   tag?: string;
   taskId?: string;
-  type?: "incoming_approval_call" | "approval_alert" | "general";
+  notificationId?: string;
+  type?: string;
+  urgent?: boolean;
+  actions?: Array<{ action: string; title: string }>;
 }
 
 export interface PushDispatchResult {
@@ -85,13 +88,20 @@ export async function sendWorkspaceWebPush(
   }
 
   webpush.setVapidDetails(vapid.subject, vapid.publicKey, vapid.privateKey);
+  const safeUrl =
+    payload.url && payload.url.startsWith("/") && !payload.url.startsWith("//")
+      ? payload.url
+      : "/dashboard";
   const bodyJson = JSON.stringify({
     title: payload.title,
     body: payload.body,
-    url: payload.url || "/assistant",
+    url: safeUrl,
     tag: payload.tag || (payload.taskId ? `approval-${payload.taskId}` : "omnichat-general"),
     taskId: payload.taskId ?? null,
+    notificationId: payload.notificationId ?? null,
     type: payload.type ?? "general",
+    urgent: Boolean(payload.urgent || payload.type === "incoming_approval_call"),
+    actions: Array.isArray(payload.actions) ? payload.actions.slice(0, 2) : undefined,
   });
 
   let sent = 0;

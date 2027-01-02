@@ -5,13 +5,13 @@ import { requireSuperAdmin } from "@/lib/auth/super-admin";
 import { db } from "@/db";
 import { workspaces } from "@/db/schema.core";
 import { subscriptionPayments } from "@/db/schema.growth";
-import { notifications } from "@/db/schema.v4";
 import { logSuperAdminAudit } from "@/lib/auth/platform-permissions";
 import {
   adjustWorkspaceTokens,
   adjustWorkspaceWallet,
   getPlatformBillingConfig,
 } from "@/lib/billing/metering";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 const DecidePaymentSchema = z.object({
   paymentId: z.string().uuid(),
@@ -165,21 +165,27 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    await db.insert(notifications).values({
-      workspaceId: payment.workspaceId,
-      type: "payment_approved",
-      title: "✅ পেমেন্ট অনুমোদিত হয়েছে!",
-      body: `আপনার ৳${payment.amountBdt} পেমেন্ট (TrxID: ${payment.trxId}) অনুমোদিত হয়েছে${tokensToGrant > 0 ? ` এবং +${tokensToGrant} টোকেন যোগ হয়ে AI স্বয়ংক্রিয়ভাবে চালু হয়েছে` : ""}।${adminNote ? ` নোট: ${adminNote}` : ""}`,
-      linkUrl: "/billing",
-    }).catch(() => {});
+    fireAndForget(
+      notifyWorkspace({
+        workspaceId: payment.workspaceId,
+        type: "payment_approved",
+        title: "✅ পেমেন্ট অনুমোদিত হয়েছে!",
+        body: `আপনার ৳${payment.amountBdt} পেমেন্ট (TrxID: ${payment.trxId}) অনুমোদিত হয়েছে${tokensToGrant > 0 ? ` এবং +${tokensToGrant} টোকেন যোগ হয়ে AI স্বয়ংক্রিয়ভাবে চালু হয়েছে` : ""}।${adminNote ? ` অ্যাডমিন বার্তা: ${adminNote}` : ""}`,
+        linkUrl: "/messages",
+        urgent: true,
+      })
+    );
   } else {
-    await db.insert(notifications).values({
-      workspaceId: payment.workspaceId,
-      type: "payment_rejected",
-      title: "❌ পেমেন্ট অনুরোধ প্রত্যাখ্যাত হয়েছে",
-      body: `আপনার ৳${payment.amountBdt} পেমেন্ট (TrxID: ${payment.trxId}) বাতিল করা হয়েছে। কারণ: ${adminNote}`,
-      linkUrl: "/billing",
-    }).catch(() => {});
+    fireAndForget(
+      notifyWorkspace({
+        workspaceId: payment.workspaceId,
+        type: "payment_rejected",
+        title: "❌ পেমেন্ট অনুরোধ প্রত্যাখ্যাত হয়েছে",
+        body: `আপনার ৳${payment.amountBdt} পেমেন্ট (TrxID: ${payment.trxId}) বাতিল করা হয়েছে। কারণ: ${adminNote}`,
+        linkUrl: "/messages",
+        urgent: true,
+      })
+    );
   }
 
   await logSuperAdminAudit({

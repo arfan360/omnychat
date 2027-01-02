@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { featureRequests } from "@/db/schema.v4";
+import { fireAndForget, notifySuperAdmins } from "@/lib/notifications/notify";
 
 const CreateSchema = z.object({
   title: z.string().trim().min(3).max(160),
@@ -52,6 +53,15 @@ export async function POST(req: NextRequest) {
       category: parsed.data.category,
     })
     .returning();
+
+  fireAndForget(
+    notifySuperAdmins({
+      type: "feature_request",
+      title: `💡 নতুন ফিচার রিকোয়েস্ট: ${parsed.data.title}`,
+      body: `${context.activeWorkspace.name}: ${parsed.data.description.slice(0, 180)}`,
+      linkUrl: `/admin?tab=notices&replyWorkspace=${wsId}`,
+    })
+  );
 
   return NextResponse.json({ ok: true, request: created }, { status: 201 });
 }

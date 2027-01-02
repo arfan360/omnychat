@@ -7,6 +7,7 @@ import { db } from "@/db";
 import { orders } from "@/db/schema.ecommerce";
 import { returnRequests } from "@/db/schema.v4";
 import { throttle } from "@/lib/rate-limit";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 const PublicReturnSchema = z.object({
   orderNumber: z.string().trim().min(4).max(40),
@@ -83,6 +84,23 @@ export async function POST(req: NextRequest) {
       status: "pending",
     })
     .returning();
+
+  const typeLabel =
+    d.requestType === "refund"
+      ? "রিফান্ড"
+      : d.requestType === "return"
+      ? "রিটার্ন"
+      : "এক্সচেঞ্জ";
+  fireAndForget(
+    notifyWorkspace({
+      workspaceId: order.workspaceId,
+      type: d.requestType === "refund" ? "refund_request" : "return_request",
+      title: `↩️ নতুন ${typeLabel} অনুরোধ (#${d.orderNumber.toUpperCase()})`,
+      body: `${d.reason.slice(0, 180)} — ফোন: ${d.customerPhone}`,
+      linkUrl: "/tickets",
+      urgent: true,
+    })
+  );
 
   return NextResponse.json({ ok: true, returnRequest: created }, { status: 201 });
 }

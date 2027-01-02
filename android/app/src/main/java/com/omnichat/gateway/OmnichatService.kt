@@ -149,7 +149,11 @@ class OmnichatService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    fgsType = if (BuildConfig.IS_LITE) {
+                        fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    } else {
+                        fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    }
                 }
                 ServiceCompat.startForeground(
                     this,

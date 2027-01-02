@@ -152,7 +152,7 @@ export function DownloadClient() {
                   </svg>
                 </div>
                 <span className="rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-3 py-1 text-xs font-bold">
-                  v2.0.0 Hybrid
+                  v2.2.0 Hybrid
                 </span>
               </div>
 
@@ -185,7 +185,7 @@ export function DownloadClient() {
               </button>
               <a
                 href="/api/downloads/android-apk?edition=lite"
-                download="Omnichat-Lite-v2.1.0.apk"
+                download="Omnichat-Lite-v2.2.0.apk"
                 className="w-full inline-flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/35 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-900 dark:text-emerald-100 font-bold text-sm px-5 py-3 transition"
               >
                 <span aria-hidden="true">⬇</span>
@@ -198,12 +198,34 @@ export function DownloadClient() {
               </p>
               <a
                 href="/api/downloads/android-apk?edition=gateway"
-                download="Omnichat-Gateway-v2.1.0.apk"
+                download="Omnichat-Gateway-v2.2.0.apk"
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-neutral-800 text-slate-600 dark:text-neutral-400 hover:text-slate-900 dark:hover:text-white font-medium text-xs px-4 py-2 transition"
               >
                 <span aria-hidden="true">⬇</span>
                 <span>{isBn ? "SIM/SMS Gateway APK (শুধু গেটওয়ে ফোনের জন্য)" : "SIM/SMS Gateway APK (Dedicated Device Only)"}</span>
               </a>
+              <div className="rounded-xl border border-amber-300/60 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 px-3 py-2.5 text-[11px] text-amber-900 dark:text-amber-200 space-y-1 leading-relaxed">
+                <p className="font-bold">
+                  {isBn ? "⚠️ APK ইনস্টল না হলে এই ৩টি চেক করুন:" : "⚠️ APK won't install? Check these 3 steps:"}
+                </p>
+                <ol className="list-decimal pl-4 space-y-0.5">
+                  <li>
+                    {isBn
+                      ? "ফোনে আগে থেকে পুরনো Omnichat অ্যাপ থাকলে প্রথমে Uninstall করে তারপর নতুন APK ইনস্টল করুন (পুরনো ও নতুন সিগনেচার ভিন্ন হলে Android ইনস্টল আটকায়)।"
+                      : "Uninstall any older Omnichat APK first (different debug signing keys block in-place upgrades)."}
+                  </li>
+                  <li>
+                    {isBn
+                      ? "Play Protect ওয়ার্নিং দেখালে 'More details' → 'Install anyway' চাপুন।"
+                      : "If Play Protect warns, tap 'More details' → 'Install anyway'."}
+                  </li>
+                  <li>
+                    {isBn
+                      ? "Chrome → Settings → Install unknown apps → Allow চালু রাখুন। সবচেয়ে ঝামেলাহীন উপায়: উপরের সবুজ PWA বাটন থেকে ইনস্টল করুন (০ ব্লক, সাউন্ড ও ভাইব্রেশন পুশসহ)।"
+                      : "Allow 'Install unknown apps' for Chrome — or use the green PWA Install button above (zero blocks, full push alerts)."}
+                  </li>
+                </ol>
+              </div>
             </div>
           </section>
 

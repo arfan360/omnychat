@@ -37,26 +37,54 @@ jobs:
           echo "sdk.dir=/usr/local/lib/android/sdk" > android/local.properties
           yes | /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager --licenses || true
 
+      - name: Prepare Signing Keystore (persistent if secrets configured)
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/omnichat-release.jks
+            echo "ANDROID_KEYSTORE_PATH=/tmp/omnichat-release.jks" >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Using persistent release keystore for seamless upgrades!"
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "WARNING: No ANDROID_KEYSTORE_BASE64 secret set — building v1+v2 signed debug APK."
+          fi
+
       - name: Generate Wrapper and Build Lite + Gateway APKs
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           cd android
           gradle wrapper --gradle-version 8.7
           chmod +x gradlew
-          ./gradlew assembleLiteDebug assembleGatewayDebug --stacktrace --no-daemon
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            ./gradlew assembleLiteRelease assembleGatewayRelease --stacktrace --no-daemon
+          else
+            ./gradlew assembleLiteDebug assembleGatewayDebug --stacktrace --no-daemon
+          fi
 
-      - name: Verify Both APKs were built
-        run: |
-          ls -lh android/app/build/outputs/apk/lite/debug/app-lite-debug.apk
-          ls -lh android/app/build/outputs/apk/gateway/debug/app-gateway-debug.apk
-          echo "Both Lite and Gateway APK builds succeeded!"
-
-      - name: Prepare APKs for download
+      - name: Prepare and Verify Both APKs (v1 + v2 signatures)
         run: |
           mkdir -p public/downloads
-          cp android/app/build/outputs/apk/lite/debug/app-lite-debug.apk public/downloads/omnichat-lite.apk
-          cp android/app/build/outputs/apk/gateway/debug/app-gateway-debug.apk public/downloads/omnichat-gateway.apk
-          echo "Lite size: $(du -sh public/downloads/omnichat-lite.apk | cut -f1)"
-          echo "Gateway size: $(du -sh public/downloads/omnichat-gateway.apk | cut -f1)"
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            cp android/app/build/outputs/apk/lite/release/app-lite-release.apk public/downloads/omnichat-lite.apk
+            cp android/app/build/outputs/apk/gateway/release/app-gateway-release.apk public/downloads/omnichat-gateway.apk
+          else
+            cp android/app/build/outputs/apk/lite/debug/app-lite-debug.apk public/downloads/omnichat-lite.apk
+            cp android/app/build/outputs/apk/gateway/debug/app-gateway-debug.apk public/downloads/omnichat-gateway.apk
+          fi
+          APKSIGNER=$(find /usr/local/lib/android/sdk/build-tools -name apksigner | sort -V | tail -n 1)
+          echo "Verifying with: $APKSIGNER"
+          "$APKSIGNER" verify --verbose public/downloads/omnichat-lite.apk
+          "$APKSIGNER" verify --verbose public/downloads/omnichat-gateway.apk
+          ls -lh public/downloads/omnichat-lite.apk public/downloads/omnichat-gateway.apk
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
@@ -71,13 +99,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "Omnichat Android APKs (Lite & Gateway)"
+          name: "Omnichat Android APKs (Lite & Gateway v2.2.0)"
           body: |
-            ### Omnichat Android APKs (v2.1.0)
+            ### Omnichat Android APKs (v2.2.0)
             - **omnichat-lite.apk (Recommended for everyday users):** No `READ_SMS`, `RECEIVE_SMS`, `READ_CALL_LOG`, or Telecom permissions — clean AI voice, chat, dashboard & notifications.
             - **omnichat-gateway.apk (Dedicated SIM/SMS phone only):** Full SIM calling gateway & SMS accounting.
 
-            Built from: ${{ github.sha }}
+            Signed with v1 + v2 APK Signature Schemes. Built from: ${{ github.sha }}
           files: |
             public/downloads/omnichat-lite.apk
             public/downloads/omnichat-gateway.apk

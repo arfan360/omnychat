@@ -5,6 +5,7 @@ import { getSession } from "@/lib/auth/session";
 import { getActiveWorkspaceContext, requireWorkspaceRole } from "@/lib/auth/tenant";
 import { db } from "@/db";
 import { serviceBookings } from "@/db/schema.v4";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 const CreateBookingSchema = z.object({
   customerName: z.string().trim().min(2).max(120),
@@ -69,6 +70,17 @@ export async function POST(req: NextRequest) {
       status: "confirmed",
     })
     .returning();
+
+  fireAndForget(
+    notifyWorkspace({
+      workspaceId: wsId,
+      type: "booking",
+      title: `📅 নতুন বুকিং: ${parsed.data.serviceName}`,
+      body: `${parsed.data.customerName} (${parsed.data.customerPhone}) — ${dt.toLocaleString("bn-BD", { dateStyle: "short", timeStyle: "short" })}`,
+      linkUrl: "/bookings",
+      urgent: true,
+    })
+  );
 
   return NextResponse.json({ ok: true, booking }, { status: 201 });
 }

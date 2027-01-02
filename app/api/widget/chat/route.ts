@@ -10,6 +10,7 @@ import { recordAiReplyCharge, shouldBlockForLowBalance } from "@/lib/billing/met
 import { eq, and, asc, gt } from "drizzle-orm";
 import { z } from "zod";
 import { throttle } from "@/lib/rate-limit";
+import { fireAndForget, notifyWorkspace } from "@/lib/notifications/notify";
 
 /**
  * GET /api/widget/chat?workspaceId=...&conversationId=...&after=<iso>
@@ -209,6 +210,16 @@ export async function POST(req: NextRequest) {
       .update(conversations)
       .set({ lastMessageAt: new Date() })
       .where(and(eq(conversations.id, conversationId), eq(conversations.workspaceId, workspaceId)));
+    fireAndForget(
+      notifyWorkspace({
+        workspaceId,
+        type: "customer_message",
+        title: `💬 ${customerName || "ওয়েবসাইট ভিজিটর"} নতুন মেসেজ পাঠিয়েছেন`,
+        body: customerText.slice(0, 180),
+        linkUrl: "/inbox",
+        urgent: true,
+      })
+    );
     return NextResponse.json({
       ok: true,
       conversationId,
